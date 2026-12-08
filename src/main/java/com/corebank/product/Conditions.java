@@ -23,5 +23,10 @@ public record Conditions(String propertyId, PropertyClass propertyClass, Map<Str
         return v == null ? null : Integer.valueOf(v);
     }
 
+    public java.time.LocalDate date(String attr) {
+        String v = values.get(attr);
+        return v == null ? null : java.time.LocalDate.parse(v);
+    }
+
     public boolean bool(String attr) { return "true".equals(values.get(attr)); }
 }

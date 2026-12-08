@@ -170,6 +170,53 @@ over-accrued.
 * The starter current and savings products allow USD, EUR and GBP (a database created before this change keeps its
   existing product versions: add EUR and GBP with a new product version).
 
+## Microfinance group lending
+
+Built for NBFC-MFIs and cooperatives that lend to joint-liability groups (JLG) and self-help groups (SHG).
+Open the **Microfinance** tab, or use `/api/mfi`.
+
+| Step | What happens |
+|---|---|
+| Offices | Region, then area, then branch. Reports roll up any office. |
+| Centre | Belongs to a branch, has a field officer and meets weekly, fortnightly or monthly on a fixed weekday. Maker-checker. |
+| Group | A JLG (4 to 10 members) or SHG (10 to 20) at a centre, with a leader. A borrower can be in one group only. The group is UNAUTHORISED while it is being formed; a second user recognises it (the group recognition test), which checks its size. |
+| Household assessment | Per member: annual household income, monthly repayments to other lenders, debt to other MFIs and number of other MFI lenders (from the application and the credit bureau). |
+| RBI checks | Run at input and again at authorisation of a group loan: household income up to 3,00,000 a year; all the household's loan repayments, this loan included, up to 50% of monthly household income; at most 3 MFI lenders and total MFI debt up to 2,00,000 (MFIN guardrails). Weekly and fortnightly instalments are converted to monthly (x 52/12, x 26/12). All limits are in `/api/mfi/parameters`; set one to 0 to switch it off. `POST /api/mfi/group-loans/assess` shows the checks without saving. |
+| Group loan | One loan cycle for the group with an amount per member. On authorisation each member gets their own arrangement on the loan product (JLG.LOAN by default), repaid on the centre's meeting dates, and the loan is disbursed through the accounting engine to the member's savings account, which is opened if the member has none. |
+| Collection sheet | `GET /api/mfi/centres/{id}/collection-sheet?date=` lists every member's arrears, amount due at that meeting, principal left and savings balance, by group. |
+| Centre meeting | The field officer records attendance and the cash collected per loan; a second user authorises it. Each collection is booked as cash in to the member's savings (event `MFI.CENTRE.COLLECTION`, transaction code 105), then applied to what the loan has due as a REPAY activity. Anything above what is due stays in savings. One meeting per centre per day. |
+| Portfolio | `GET /api/mfi/portfolio?officeId=`: borrowers, loans, principal outstanding, PAR (principal of loans with an overdue instalment over all principal outstanding) and collection efficiency, per centre. |
+
+Loan schedules now support `frequency` WEEKLY, FORTNIGHTLY or MONTHLY, `instalments` and `firstDueDate` on the
+PAYMENT_SCHEDULE property. Interest per period is the annual rate divided by 52, 26 or 12. The JLG.LOAN product (24%
+reducing balance, weekly, 1% processing fee, no prepayment penalty) is added on start-up if missing; for an Indian
+deployment set `bank.local-currency=INR` before the first start.
+
+Close of business still collects any instalment left unpaid on its due date from the member's savings account if there
+are funds, as it does for every loan.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET, POST | `/api/mfi/offices` | Office hierarchy |
+| GET, PUT | `/api/mfi/parameters` | RBI and group-size limits |
+| GET, POST | `/api/mfi/centres`, `/{id}`, `/{id}/authorise` | Centres |
+| GET, POST | `/api/mfi/groups`, `/{id}`, `/{id}/members`, `/{id}/members/{customerId}/leave`, `/{id}/authorise`, `/{id}/reject` | Groups and members |
+| POST | `/api/mfi/group-loans/assess` | RBI checks only |
+| GET, POST | `/api/mfi/group-loans`, `/{id}`, `/{id}/authorise`, `/{id}/reject` | Group loans |
+| GET | `/api/mfi/centres/{id}/collection-sheet?date=` | Collection sheet |
+| POST | `/api/mfi/centres/{id}/meetings` | Record a meeting |
+| GET, POST | `/api/mfi/meetings`, `/{id}`, `/{id}/authorise`, `/{id}/reject` | Meetings |
+| GET | `/api/mfi/pending`, `/api/mfi/portfolio?officeId=` | Waiting for authorisation; portfolio report |
+
+A group loan:
+
+```json
+POST /api/mfi/group-loans
+{ "groupId": "GRP00000001", "productId": "JLG.LOAN", "termMonths": 12,
+  "shares": [{"customerId": "100100", "amount": 30000, "purpose": "Dairy"},
+             {"customerId": "100101", "amount": 25000}] }
+```
+
 ## Other flows
 
 | Flow | What happens |
@@ -250,9 +297,10 @@ src/main/java/com/corebank/
   txn/       teller cash and funds transfers
   product/   product builder: lines, groups, property classes, properties, products, versions, starter catalogue
   arrangement/  arrangements, conditions, activities; engines for accounts, lending and deposits
+  mfi/       microfinance: offices, centres, groups, RBI checks, group loans, collection sheets, portfolio
   cob/       close of business batch, startup setup
 src/main/resources/static/index.html   web screen
-src/test/java/com/corebank/   end-to-end tests: banking flows, accounting engine, value dating / accruals / multi-currency
+src/test/java/com/corebank/   end-to-end tests: banking flows, accounting engine, value dating / accruals / multi-currency, microfinance
 ```
 
 ## Not built yet (candidates for next phases)

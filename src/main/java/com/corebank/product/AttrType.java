@@ -6,7 +6,7 @@ import java.math.BigDecimal;
 import java.util.List;
 
 public enum AttrType {
-    DECIMAL, INTEGER, BOOLEAN, TEXT, CHOICE;
+    DECIMAL, INTEGER, BOOLEAN, TEXT, CHOICE, DATE;
 
     /** Checks and normalises a raw value. Returns null for blank input. */
     public String normalise(String attr, String raw, List<String> choices) {
@@ -23,6 +23,10 @@ public enum AttrType {
                     throw new IllegalArgumentException();
                 }
                 case TEXT -> v;
+                case DATE -> {
+                    try { yield java.time.LocalDate.parse(v).toString(); }
+                    catch (java.time.format.DateTimeParseException e) { throw new IllegalArgumentException(); }
+                }
                 case CHOICE -> {
                     String u = v.toUpperCase();
                     if (!choices.contains(u)) throw new IllegalArgumentException();

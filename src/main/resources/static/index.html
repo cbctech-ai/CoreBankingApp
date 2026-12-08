@@ -33,7 +33,7 @@
   th { color:var(--muted); font-weight:500; font-size:12px; }
   td.n, th.n { text-align:right; font-variant-numeric: tabular-nums; }
   .pill { font-size:11px; padding:2px 7px; border-radius:10px; background:#eef1f6; }
-  .pill.LIVE, .pill.PAID, .pill.ACTIVE, .pill.VERIFIED { background:#e3f3e9; color:var(--ok); }
+  .pill.LIVE, .pill.PAID, .pill.ACTIVE, .pill.VERIFIED, .pill.PASSED, .pill.DISBURSED { background:#e3f3e9; color:var(--ok); }
   .pill.UNAUTHORISED, .pill.DUE, .pill.PENDING { background:#fff4dc; color:#8a5a00; }
   .pill.REVERSED, .pill.OVERDUE, .pill.REJECTED { background:#fbe6e4; color:var(--bad); }
   .scroll { overflow:auto; max-height:520px; }
@@ -42,6 +42,8 @@
   legend { font-size:12px; color:var(--muted); }
   .check { display:flex !important; align-items:center; gap:6px; color:var(--ink) !important; }
   .muted { color:var(--muted); font-size:12px; }
+  #glAssess td { white-space:normal; }
+  #mfi .grid > .card { min-width:0; }
 </style>
 </head>
 <body>
@@ -172,14 +174,58 @@
   <div class="card" style="margin-top:20px"><h2>Accounting rules</h2><p class="muted">Each event type turns into these legs. Change them with PUT /api/accounting/rules/{eventType}.</p><div class="scroll" id="rules"></div></div>
 </section>
 
+<section id="mfi">
+  <div class="grid" style="grid-template-columns:1fr 1fr">
+    <div class="card"><h2>Offices</h2><div class="scroll" id="mfiOffices"></div>
+      <form onsubmit="return submitForm(event,'/api/mfi/offices',loadMfi)">
+        <div class="row"><label>Code<input name="id" required></label><label>Name<input name="name" required></label></div>
+        <div class="row"><label>Level<select name="level"><option>REGION</option><option>AREA</option><option>BRANCH</option></select></label>
+          <label>Parent office<input name="parentId" placeholder="region for an area, area for a branch"></label></div>
+        <button class="b">Add office</button></form></div>
+    <div class="card"><h2>Centres</h2><div class="scroll" id="mfiCentres"></div>
+      <form onsubmit="return submitForm(event,'/api/mfi/centres',loadMfi)">
+        <div class="row"><label>Name<input name="name" required></label><label>Branch<input name="branchId" required></label></div>
+        <div class="row"><label>Village<input name="village"></label><label>Field officer<input name="fieldOfficer"></label></div>
+        <div class="row"><label>Meeting day<select name="meetingDay"><option>MONDAY</option><option>TUESDAY</option><option>WEDNESDAY</option><option>THURSDAY</option><option>FRIDAY</option><option>SATURDAY</option></select></label>
+          <label>Meets<select name="meetingFrequency"><option>WEEKLY</option><option>FORTNIGHTLY</option><option>MONTHLY</option></select></label></div>
+        <button class="b">Input centre</button></form></div>
+  </div>
+  <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:20px">
+    <div class="card"><h2>New group</h2>
+      <form onsubmit="return submitGroup(event)">
+        <div class="row"><label>Name<input name="name" required></label><label>Centre<input name="centreId" required></label></div>
+        <label>Type<select name="type"><option>JLG</option><option>SHG</option></select></label>
+        <label>Members, one per line: customer id, annual household income, monthly repayments to other lenders, owed to other MFIs, number of other MFI lenders. The first is the leader.
+          <textarea name="members" rows="6" style="font:12px monospace" placeholder="100100, 180000, 0, 0, 0"></textarea></label>
+        <button class="b">Input group</button></form></div>
+    <div class="card"><h2>Groups</h2><div class="scroll" id="mfiGroups"></div><div id="mfiMembers"></div></div>
+  </div>
+  <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:20px">
+    <div class="card"><h2>Group loan</h2>
+      <form id="glForm" onsubmit="return submitGroupLoan(event,false)">
+        <div class="row"><label>Group<input name="groupId" required></label><label>Product<input name="productId" value="JLG.LOAN" required></label></div>
+        <div class="row"><label>Term (months)<input name="termMonths" type="number" min="1" value="12" required></label><label>Rate % (blank = product)<input name="rate" type="number" step="0.01"></label></div>
+        <label>Amounts, one per line: customer id, amount<textarea name="shares" rows="5" style="font:12px monospace" placeholder="100100, 30000"></textarea></label>
+        <div class="row"><button type="button" class="s" onclick="submitGroupLoan(null,true)">Run RBI checks</button><button class="b">Input group loan</button></div>
+      </form><div id="glAssess"></div></div>
+    <div class="card"><h2>Group loans</h2><div class="scroll" id="mfiLoans"></div></div>
+  </div>
+  <div class="card" style="margin-top:20px"><h2>Collection sheet</h2>
+    <p><label class="muted">Centre <select id="csCentre" onchange="loadSheet()"></select></label> <label class="muted">Date <input type="date" id="csDate" onchange="loadSheet()"></label></p>
+    <div id="csSheet"><p class="muted">Pick a centre.</p></div></div>
+  <div class="card" style="margin-top:20px"><h2>Centre meetings</h2><div class="scroll" id="mfiMeetings"></div></div>
+  <div class="card" style="margin-top:20px"><h2>Portfolio</h2><p><label class="muted">Office <input id="pfOffice" placeholder="all" onchange="loadPortfolio()"></label></p><div id="mfiPortfolio"></div>
+    <p class="muted">PAR: principal of loans with an overdue instalment over all principal outstanding. Collection efficiency: amount applied to loans at posted meetings over the amount due at them.</p></div>
+</section>
+
 </main>
 <div id="toast"></div>
 <script>
-const tabs = [['customers','Customers'],['products','Product builder'],['arrangements','Arrangements'],['accounts','Accounts'],['teller','Teller & transfers'],['accounting','Accounting']];
+const tabs = [['customers','Customers'],['products','Product builder'],['arrangements','Arrangements'],['accounts','Accounts'],['teller','Teller & transfers'],['accounting','Accounting'],['mfi','Microfinance']];
 const nav = document.getElementById('tabs');
 tabs.forEach(([id,label]) => { const b=document.createElement('button'); b.textContent=label; b.onclick=()=>show(id); b.id='t-'+id; nav.appendChild(b); });
 function show(id){ tabs.forEach(([t])=>{document.getElementById(t).classList.toggle('on',t===id);document.getElementById('t-'+t).classList.toggle('on',t===id);});
-  ({customers:loadCustomers,products:loadProducts,arrangements:loadArrangements,accounts:loadAccounts,teller:loadTxns,accounting:loadAccounting})[id](); }
+  ({customers:loadCustomers,products:loadProducts,arrangements:loadArrangements,accounts:loadAccounts,teller:loadTxns,accounting:loadAccounting,mfi:loadMfi})[id](); }
 
 const esc = v => v==null ? '' : String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = v => v==null ? '' : Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -353,6 +399,68 @@ async function showEvent(ref){ const d = await api('GET',`/api/accounting/events
 async function loadDate(){ const d=await api('GET','/api/cob/date'); document.getElementById('bankDate').textContent='Business date '+d.today; }
 async function runCob(){ try{ const r=await api('POST','/api/cob/run'); toast(`Closed ${r.businessDateClosed}. New date ${r.newBusinessDate}.`,true); loadDate(); show(document.querySelector('section.on').id); } catch(err){ toast(err.message); } }
 loadDate(); show(new URLSearchParams(location.search).get('tab') || 'customers');
+
+// ---------------------------------------------------------------- microfinance
+const mfiAct = (url) => act(url, loadMfi);
+const mfiButtons = (base, id, status) => status==='UNAUTHORISED'
+  ? `<button class="s" onclick="mfiAct('${base}/${id}/authorise')">Authorise</button> <button class="s" onclick="mfiAct('${base}/${id}/reject')">Reject</button>` : '';
+async function loadMfi(){
+  const [offices, centres, groups, loans, meetings] = await Promise.all(['offices','centres','groups','group-loans','meetings'].map(x=>api('GET','/api/mfi/'+x)));
+  document.getElementById('mfiOffices').innerHTML = table([['Code',r=>esc(r.id)],['Name',r=>esc(r.name)],['Level',r=>esc(r.level)],['Parent',r=>esc(r.parentId)]], offices);
+  document.getElementById('mfiCentres').innerHTML = table([['Id',r=>esc(r.id)],['Name',r=>esc(r.name)],['Branch',r=>esc(r.branchId)],['Meets',r=>esc(r.meetingFrequency)+' '+esc(r.meetingDay)],
+    ['Officer',r=>esc(r.fieldOfficer)],['Status',r=>pill(r.recordStatus)],['',r=>mfiButtons('/api/mfi/centres',r.id,r.recordStatus)]], centres);
+  const csSel = document.getElementById('csCentre'), keep = csSel.value;
+  csSel.innerHTML = '<option value=""></option>' + centres.filter(c=>c.recordStatus==='LIVE').map(c=>`<option value="${esc(c.id)}">${esc(c.id)} ${esc(c.name)}</option>`).join('');
+  csSel.value = keep;
+  document.getElementById('mfiGroups').innerHTML = table([['Id',r=>`<a href="#" onclick="return showMembers('${esc(r.id)}')">${esc(r.id)}</a>`],['Name',r=>esc(r.name)],['Type',r=>esc(r.type)],['Centre',r=>esc(r.centreId)],
+    ['Status',r=>pill(r.recordStatus)],['',r=>mfiButtons('/api/mfi/groups',r.id,r.recordStatus)]], groups);
+  document.getElementById('mfiLoans').innerHTML = table([['Id',r=>esc(r.id)],['Group',r=>esc(r.groupId)],['Cycle',r=>esc(r.cycle)],['Amount',r=>money(r.shares.reduce((a,s)=>a+Number(s.amount),0)),'n'],
+    ['Schedule',r=>esc(r.instalments)+' x '+esc(r.frequency)+' from '+esc(r.firstDueDate)],['Status',r=>pill(r.status)],['',r=>mfiButtons('/api/mfi/group-loans',r.id,r.recordStatus)]], loans);
+  document.getElementById('mfiMeetings').innerHTML = table([['Id',r=>esc(r.id)],['Centre',r=>esc(r.centreId)],['Date',r=>esc(r.meetingDate)],['Present',r=>r.membersPresent+' / '+r.membersExpected],
+    ['Due',r=>money(r.totalDue),'n'],['Collected',r=>money(r.totalCollected),'n'],['Status',r=>pill(r.recordStatus)],['Inputter',r=>esc(r.inputter)],['',r=>mfiButtons('/api/mfi/meetings',r.id,r.recordStatus)]], meetings);
+  if (csSel.value) loadSheet();
+  loadPortfolio();
+}
+async function showMembers(id){ const ms = await api('GET',`/api/mfi/groups/${id}/members`);
+  document.getElementById('mfiMembers').innerHTML = `<p><b>Members of ${esc(id)}</b></p>` + table([['Customer',r=>esc(r.customerId)],['Role',r=>esc(r.role)],
+    ['Household income',r=>money(r.annualHouseholdIncome),'n'],['Other repayments / month',r=>money(r.monthlyExternalObligations),'n'],['Owed elsewhere',r=>money(r.externalOutstanding),'n'],['Other lenders',r=>esc(r.otherLenders),'n']], ms);
+  return false; }
+const csvLines = t => t.split('\n').map(l=>l.split(',').map(x=>x.trim())).filter(l=>l[0]);
+async function submitGroup(e){ e.preventDefault(); const f=formData(e.target);
+  const members = csvLines(f.members||'').map((l,i)=>({customerId:l[0], role:i===0?'LEADER':'MEMBER', annualHouseholdIncome:l[1]||null, monthlyExternalObligations:l[2]||null, externalOutstanding:l[3]||null, otherLenders:l[4]||null}));
+  try{ const g=await api('POST','/api/mfi/groups',{name:f.name, centreId:f.centreId, type:f.type, members}); toast('Group '+g.id+' saved. A second user recognises it with Authorise.',true); e.target.reset(); loadMfi(); }
+  catch(err){ toast(err.message); } return false; }
+async function submitGroupLoan(e, assessOnly){ if(e) e.preventDefault(); const f=formData(document.getElementById('glForm'));
+  const body = {groupId:f.groupId, productId:f.productId, termMonths:f.termMonths, rate:f.rate||null, shares: csvLines(f.shares||'').map(l=>({customerId:l[0], amount:l[1]}))};
+  try{
+    const a = await api('POST','/api/mfi/group-loans/assess', body);
+    document.getElementById('glAssess').innerHTML = `<p>${a.instalments} ${esc(a.frequency)} instalments from ${esc(a.firstDueDate)} at ${esc(a.rate)}% · total ${money(a.totalAmount)} · ${a.passed?pill('PASSED'):pill('REJECTED')}</p>` +
+      table([['Customer',r=>esc(r.customerId)],['Amount',r=>money(r.loanAmount),'n'],['Income / month',r=>money(r.monthlyHouseholdIncome),'n'],['Repayments now',r=>money(r.existingMonthlyRepayments),'n'],
+        ['This loan / month',r=>money(r.newMonthlyInstalment),'n'],['Ratio',r=>r.repaymentToIncomePct==null?'':esc(r.repaymentToIncomePct)+'%','n'],['Lenders',r=>esc(r.lenders),'n'],['Total debt',r=>money(r.totalIndebtedness),'n'],
+        ['Result',r=>r.failures.length?r.failures.map(x=>esc(x.replace(/^Customer \S+: /,''))).join('<br>'):pill('PASSED')]], a.members);
+    if (!assessOnly && !a.passed) toast('RBI checks failed for some members; see the results below.');
+    if (!assessOnly && a.passed) { const l = await api('POST','/api/mfi/group-loans', body); toast('Group loan '+l.id+' saved. A second user authorises it to disburse.',true); loadMfi(); }
+  } catch(err){ toast(err.message); } return false; }
+async function loadSheet(){ const c=document.getElementById('csCentre').value, d=document.getElementById('csDate').value; const el=document.getElementById('csSheet');
+  if(!c){ el.innerHTML='<p class="muted">Pick a centre.</p>'; return; }
+  const s = await api('GET',`/api/mfi/centres/${c}/collection-sheet`+(d?'?date='+d:''));
+  el.innerHTML = `<p>${esc(s.centreName)} · ${esc(s.meetingDate)} ${s.meetingDay?pill('MEETING DAY'):'<span class="muted">not a meeting day; next meeting '+esc(s.nextMeeting)+'</span>'} · officer ${esc(s.fieldOfficer)} · total due <b>${money(s.total)}</b></p>` +
+    s.groups.map(g=>`<p style="margin:12px 0 4px"><b>${esc(g.groupId)} ${esc(g.name)}</b> <span class="muted">${esc(g.type)} · due ${money(g.total)}</span></p>` + table([
+      ['Member',r=>esc(r.customerId)+' '+esc(r.name)+(r.role==='LEADER'?' (leader)':'')],['Loan',r=>esc(r.arrangementId)+' '+pill(r.state)],['Inst.',r=>r.instalmentNo||'','n'],
+      ['Arrears',r=>money(r.overdue),'n'],['Due now',r=>money(r.dueNow),'n'],['Total',r=>money(r.total),'n'],['Principal left',r=>money(r.outstandingPrincipal),'n'],['Savings',r=>money(r.savingsBalance),'n'],
+      ['Present',r=>`<input type="checkbox" class="csAtt" data-arr="${esc(r.arrangementId)}" ${Number(r.total)>0?'checked':''}>`],
+      ['Collected',r=>`<input type="number" step="0.01" min="0" class="csAmt" data-arr="${esc(r.arrangementId)}" value="${Number(r.total).toFixed(2)}" style="width:100px">`]], g.rows)).join('') +
+    `<p><label class="muted">Notes <input id="csNotes" style="width:300px"></label> <button class="b" onclick="recordMeeting()">Record meeting</button></p><p class="muted">Collections are posted when a second user authorises the meeting. Amounts above what is due stay in the member's savings.</p>`; }
+async function recordMeeting(){ const c=document.getElementById('csCentre').value, d=document.getElementById('csDate').value;
+  const att = {}; document.querySelectorAll('.csAtt').forEach(x=>att[x.dataset.arr]=x.checked);
+  const entries = [...document.querySelectorAll('.csAmt')].map(x=>({arrangementId:x.dataset.arr, collected:x.value||0, attended:att[x.dataset.arr]}));
+  try{ const m = await api('POST',`/api/mfi/centres/${c}/meetings`,{meetingDate:d||null, notes:document.getElementById('csNotes').value, entries});
+    toast('Meeting '+m.id+' recorded: '+money(m.totalCollected)+' of '+money(m.totalDue)+'. A second user authorises it to post.',true); loadMfi(); }
+  catch(err){ toast(err.message); } }
+async function loadPortfolio(){ const o=document.getElementById('pfOffice').value.trim(); const p = await api('GET','/api/mfi/portfolio'+(o?'?officeId='+encodeURIComponent(o):''));
+  document.getElementById('mfiPortfolio').innerHTML = `<p>Borrowers <b>${p.activeMembers}</b> · loans <b>${p.runningLoans}</b> · principal outstanding <b>${money(p.outstandingPrincipal)}</b> · PAR <b>${esc(p.parPct)}%</b> · collection efficiency <b>${esc(p.collectionEfficiencyPct)}%</b></p>` +
+    table([['Branch',r=>esc(r.branchId)],['Centre',r=>esc(r.centreId)+' '+esc(r.centreName)],['Groups',r=>r.groups,'n'],['Borrowers',r=>r.activeMembers,'n'],['Loans',r=>r.runningLoans,'n'],
+      ['Outstanding',r=>money(r.outstandingPrincipal),'n'],['At risk',r=>money(r.principalAtRisk),'n'],['PAR',r=>esc(r.parPct)+'%','n'],['Collection eff.',r=>esc(r.collectionEfficiencyPct)+'%','n']], p.centres); }
 </script>
 </body>
 </html>

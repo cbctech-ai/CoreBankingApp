@@ -106,6 +106,9 @@ public class ArrangementService {
             within("Term", BigDecimal.valueOf(term), dec(t.integer("minTermMonths")), dec(t.integer("maxTermMonths")));
         }
         if (line == ProductLine.LENDING) {
+            ConditionSet trial = new ConditionSet();
+            version.getConditions().forEach(c -> trial.put(new Conditions(c.getPropertyId(), c.getPropertyClass(), resolved.get(c.getPropertyId()))));
+            LendingEngine.firstDue(trial, today);
             ProductCondition insProp = version.getConditions().stream()
                     .filter(c -> c.getPropertyClass() == PropertyClass.INSURANCE).findFirst().orElse(null);
             if (insProp != null) {
@@ -294,6 +297,46 @@ public class ArrangementService {
         return act;
     }
 
+    /**
+     * A repayment collected outside the activity screen (for example at a centre meeting), already approved by
+     * the batch it belongs to: repays now and records an authorised REPAY activity.
+     */
+    public LendingEngine.RepaymentResult collect(String arrangementId, BigDecimal amount, String inputter, String authoriser,
+                                                 String source) {
+        Arrangement arr = get(arrangementId);
+        if (arr.getLine() != ProductLine.LENDING || !arr.isRunning()) {
+            throw BusinessException.badRequest("Arrangement " + arrangementId + " is not a running loan");
+        }
+        LendingEngine.RepaymentResult r = lending.repay(arr, amount);
+        ArrangementActivity act = new ArrangementActivity(ids.reference("ACT"), arrangementId, ActivityType.REPAY, dates.today(),
+                Map.of("amount", amount.toPlainString(), "source", source));
+        act.markInput(inputter);
+        act.markAuthorised(authoriser);
+        act.setResult(r.toString());
+        activities.save(act);
+        return r;
+    }
+
+    /**
+     * What a running loan costs the borrower per month: its next unpaid instalment converted to a monthly amount
+     * (weekly x 52/12, fortnightly x 26/12). Zero when nothing is left to pay.
+     */
+    @Transactional(readOnly = true)
+    public BigDecimal monthlyRepayment(String arrangementId) {
+        Arrangement arr = get(arrangementId);
+        if (arr.getLine() != ProductLine.LENDING || !arr.isRunning()) return BigDecimal.ZERO;
+        return installments.findByArrangementIdAndStatusInOrderByNumberAsc(arrangementId, LendingEngine.UNPAID).stream()
+                .filter(i -> !i.getDueDate().isBefore(dates.today())).findFirst()
+                .map(i -> LendingEngine.frequency(conditions.onDate(arrangementId, dates.today())).monthlyEquivalent(i.totalDue()))
+                .orElse(BigDecimal.ZERO);
+    }
+
+    /** Amount due today on a loan (all unpaid instalments whose due date has arrived). */
+    @Transactional(readOnly = true)
+    public BigDecimal amountDue(String arrangementId) {
+        return lending.amountDue(get(arrangementId));
+    }
+
     // ================================================================ close of business
 
     /** Records a system activity that is authorised straight away. */
@@ -387,6 +430,8 @@ public class ArrangementService {
         ConditionSet set = new ConditionSet();
         v.getConditions().forEach(c -> set.put(new Conditions(c.getPropertyId(), c.getPropertyClass(), c.getAttributes())));
         BigDecimal r = rate != null ? rate : LendingEngine.rate(set);
-        return ScheduleCalculator.build("PREVIEW", amount, r, months, dates.today(), LendingEngine.scheduleType(set), 1);
+        LocalDate today = dates.today();
+        return ScheduleCalculator.build("PREVIEW", amount, r, LendingEngine.instalments(set, months),
+                LendingEngine.firstDue(set, today), LendingEngine.frequency(set), LendingEngine.scheduleType(set), 1);
     }
 }

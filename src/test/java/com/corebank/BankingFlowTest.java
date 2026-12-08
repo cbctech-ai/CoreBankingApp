@@ -83,7 +83,7 @@ class BankingFlowTest {
 
     @Test
     void starterCatalogueIsLoaded() {
-        assertEquals(4, catalog.listProducts().size());
+        assertEquals(5, catalog.listProducts().size()); // four starter products plus JLG.LOAN
         ProductVersion v = catalog.effective("PERSONAL.LOAN", dates.today());
         assertEquals(RecordStatus.LIVE, v.getRecordStatus());
         assertEquals("12", v.condition("PRINCIPALINT").getAttributes().get("rate"));

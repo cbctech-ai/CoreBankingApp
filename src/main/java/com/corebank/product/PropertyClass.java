@@ -22,7 +22,8 @@ public enum PropertyClass {
             "rate", AttrType.DECIMAL, "dayBasis", AttrType.CHOICE)),
 
     PAYMENT_SCHEDULE("Payment schedule", EnumSet.of(ProductLine.LENDING), attrs(
-            "repaymentType", AttrType.CHOICE, "frequencyMonths", AttrType.INTEGER)),
+            "repaymentType", AttrType.CHOICE, "frequencyMonths", AttrType.INTEGER,
+            "frequency", AttrType.CHOICE, "instalments", AttrType.INTEGER, "firstDueDate", AttrType.DATE)),
 
     CHARGE("Charge", EnumSet.allOf(ProductLine.class), attrs(
             "event", AttrType.CHOICE, "amount", AttrType.DECIMAL, "percentage", AttrType.DECIMAL,
@@ -41,6 +42,7 @@ public enum PropertyClass {
     private static final Map<String, List<String>> CHOICES = Map.of(
             "dayBasis", List.of("ACT365", "ACT360"),
             "repaymentType", List.of("ANNUITY", "LINEAR", "BULLET"),
+            "frequency", List.of("MONTHLY", "FORTNIGHTLY", "WEEKLY"),
             "event", List.of("NEW", "PAYOFF", "MATURITY"),
             "insuranceType", List.of("LIFE", "DISABILITY", "LIFE_AND_DISABILITY"));
 
