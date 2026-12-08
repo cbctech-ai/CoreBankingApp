@@ -146,9 +146,16 @@ public class LendingEngine {
     public RepaymentResult payoff(Arrangement arr, ConditionSet conds) {
         LocalDate today = dates.today();
         List<Installment> all = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID);
+        BigDecimal release = BigDecimal.ZERO;
         for (Installment i : all) {
-            if (i.getDueDate().isAfter(today)) i.setInterestPaid(i.getInterestDue());
+            if (i.getDueDate().isAfter(today)) {
+                // Future interest is waived: take back what was already accrued on it
+                release = release.add(i.accruedUnpaid());
+                i.setInterestPaid(i.getInterestDue());
+                i.setInterestAccrued(i.getInterestDue());
+            }
         }
+        bookAccrual(arr, BigDecimal.ZERO, release, "payoff waiver");
         BigDecimal outstandingBefore = arr.getOutstandingPrincipal();
         RepaymentResult r = apply(arr, all, sum(all), "PAYOFF");
         BigDecimal fees = charges.post(arr, conds, "PAYOFF", outstandingBefore, arr.getSettlementAccount(),
@@ -191,19 +198,61 @@ public class LendingEngine {
         BigDecimal remaining = arr.getOutstandingPrincipal().subtract(pastDuePrincipal);
         int first = future.get(0).getNumber();
         LocalDate from = future.get(0).getDueDate().minusMonths(1);
+        BigDecimal carried = future.stream().map(Installment::getInterestAccrued).reduce(BigDecimal.ZERO, BigDecimal::add);
         installments.deleteAll(future);
         installments.flush();
-        installments.saveAll(ScheduleCalculator.build(arr.getArrangementId(), remaining, rate(conds), future.size(), from,
-                scheduleType(conds), first));
+        List<Installment> rebuilt = ScheduleCalculator.build(arr.getArrangementId(), remaining, rate(conds), future.size(), from,
+                scheduleType(conds), first);
+        // Interest accrued on the current period so far stays booked; the next accrual adjusts it to the new rate
+        if (!rebuilt.isEmpty()) rebuilt.get(0).setInterestAccrued(carried);
+        installments.saveAll(rebuilt);
         return "Rescheduled " + future.size() + " instalments at " + rate(conds) + "%";
     }
 
+    /**
+     * Daily accrual for close of business: each instalment's interest is spread evenly over the days of its period, so
+     * that by its due date the whole interest is in interest receivable. Books only the change since the last run
+     * (a release if a rate cut lowered it).
+     */
+    public BigDecimal accrue(Arrangement arr, LocalDate date) {
+        List<Installment> all = installments.findByArrangementIdOrderByNumberAsc(arr.getArrangementId());
+        BigDecimal accrual = BigDecimal.ZERO, release = BigDecimal.ZERO;
+        LocalDate periodStart = arr.getStartDate();
+        for (Installment i : all) {
+            LocalDate start = periodStart;
+            periodStart = i.getDueDate();
+            if (i.getStatus() == Installment.Status.PAID || date.isBefore(start)) continue;
+            long periodDays = Math.max(1, i.getDueDate().toEpochDay() - start.toEpochDay());
+            long elapsed = Math.min(periodDays, date.toEpochDay() - start.toEpochDay() + 1);
+            BigDecimal target = i.getInterestDue().multiply(BigDecimal.valueOf(elapsed))
+                    .divide(BigDecimal.valueOf(periodDays), 2, RoundingMode.HALF_UP);
+            BigDecimal delta = target.subtract(i.getInterestAccrued());
+            if (delta.signum() > 0) accrual = accrual.add(delta); else release = release.add(delta.negate());
+            i.setInterestAccrued(target);
+        }
+        bookAccrual(arr, accrual, release, "accrual " + date);
+        return accrual.subtract(release);
+    }
+
+    private void bookAccrual(Arrangement arr, BigDecimal accrual, BigDecimal release, String what) {
+        accounting.raise(EventRequest.of(Events.LOAN_INTEREST_ACCRUAL, arr.getCurrency()).source(arr.getArrangementId())
+                .narrative("Loan interest " + what + " " + arr.getArrangementId())
+                .amount("ACCRUAL", accrual).amount("RELEASE", release).build());
+    }
+
+    /** Interest accrued and not yet received on this loan. */
+    public BigDecimal accruedInterest(String arrangementId) {
+        return installments.findByArrangementIdOrderByNumberAsc(arrangementId).stream()
+                .map(Installment::accruedUnpaid).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
     private RepaymentResult apply(Arrangement arr, List<Installment> targets, BigDecimal amount, String tag) {
-        BigDecimal remaining = amount, principalPaid = BigDecimal.ZERO, interestPaid = BigDecimal.ZERO;
+        BigDecimal remaining = amount, principalPaid = BigDecimal.ZERO, interestPaid = BigDecimal.ZERO, fromAccrual = BigDecimal.ZERO;
         LocalDate today = dates.today();
         for (Installment i : targets) {
             if (remaining.signum() <= 0) break;
             BigDecimal interest = i.interestOutstanding().min(remaining);
+            fromAccrual = fromAccrual.add(interest.min(i.accruedUnpaid()));
             i.setInterestPaid(i.getInterestPaid().add(interest));
             remaining = remaining.subtract(interest);
             interestPaid = interestPaid.add(interest);
@@ -220,7 +269,8 @@ public class LendingEngine {
         accounting.raise(EventRequest.of(Events.LOAN_REPAYMENT, arr.getCurrency()).source(arr.getArrangementId())
                 .narrative("Loan repayment " + arr.getArrangementId() + " " + tag)
                 .role("SETTLEMENT", arr.getSettlementAccount()).role("LOAN", arr.getAccountNumber())
-                .amount("PRINCIPAL", principalPaid).amount("INTEREST", interestPaid).build());
+                .amount("PRINCIPAL", principalPaid).amount("ACCRUED_INTEREST", fromAccrual)
+                .amount("INTEREST", interestPaid.subtract(fromAccrual)).build());
         arr.setOutstandingPrincipal(arr.getOutstandingPrincipal().subtract(principalPaid));
 
         List<Installment> stillUnpaid = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID)

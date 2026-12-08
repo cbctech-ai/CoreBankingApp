@@ -11,10 +11,12 @@ import com.corebank.common.RecordStatus;
 import com.corebank.accounting.AccountingService;
 import com.corebank.accounting.EventRequest;
 import com.corebank.accounting.Events;
+import com.corebank.accounting.FxService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 @Service
@@ -26,9 +28,11 @@ public class TransactionService {
     private final AccountingService accounting;
     private final IdGenerator ids;
     private final BankDateService dates;
+    private final FxService fx;
 
     public TransactionService(BankTransactionRepository repo, AccountService accounts, AccountingService accounting,
-                              IdGenerator ids, BankDateService dates) {
+                              IdGenerator ids, BankDateService dates, FxService fx) {
+        this.fx = fx;
         this.repo = repo;
         this.accounts = accounts;
         this.accounting = accounting;
@@ -54,8 +58,11 @@ public class TransactionService {
                 if (debit.getAccountNumber().equals(credit.getAccountNumber())) {
                     throw BusinessException.badRequest("Debit and credit accounts must differ");
                 }
-                if (!debit.getCurrency().equals(credit.getCurrency())) {
-                    throw BusinessException.badRequest("Cross-currency transfers are not supported in phase 1");
+                if (!debit.getCurrency().equals(credit.getCurrency()) && !fx.hasRate(credit.getCurrency(), dates.today())) {
+                    throw BusinessException.badRequest("No exchange rate for " + credit.getCurrency());
+                }
+                if (!debit.getCurrency().equals(credit.getCurrency()) && !fx.hasRate(debit.getCurrency(), dates.today())) {
+                    throw BusinessException.badRequest("No exchange rate for " + debit.getCurrency());
                 }
             }
             default -> throw BusinessException.badRequest("Unsupported type " + r.type());
@@ -68,10 +75,20 @@ public class TransactionService {
                         + " (available " + debit.available() + ", needed " + needed + ")");
             }
         }
+        LocalDate today = dates.today();
+        LocalDate valueDate = r.valueDate() != null ? r.valueDate() : today;
+        if (valueDate.isBefore(today.minusDays(30))) throw BusinessException.badRequest("Value date cannot be more than 30 days back");
+        if (valueDate.isAfter(today.plusYears(1))) throw BusinessException.badRequest("Value date cannot be more than a year ahead");
         String prefix = r.type() == TransactionType.TRANSFER ? "FT" : "TT";
         BankTransaction t = new BankTransaction(ids.reference(prefix), r.type(), debit.getAccountNumber(),
-                credit.getAccountNumber(), r.amount(), debit.getCurrency(), r.narrative(), dates.today());
+                credit.getAccountNumber(), r.amount(), debit.getCurrency(), r.narrative(), valueDate);
         t.setCharge(charge);
+        if (!debit.getCurrency().equals(credit.getCurrency())) {
+            FxService.Conversion c = fx.convert(r.amount(), debit.getCurrency(), credit.getCurrency(), today, true);
+            t.setCreditCurrency(credit.getCurrency());
+            t.setCreditAmount(c.toAmount());
+            t.setExchangeRate(c.customerRate());
+        }
         t.markInput(user);
         return repo.save(t);
     }
@@ -83,10 +100,17 @@ public class TransactionService {
         EventRequest.Builder e = switch (t.getType()) {
             case CASH_DEPOSIT -> EventRequest.of(Events.CASH_DEPOSIT, t.getCurrency()).role("CUSTOMER", t.getCreditAccount());
             case CASH_WITHDRAWAL -> EventRequest.of(Events.CASH_WITHDRAWAL, t.getCurrency()).role("CUSTOMER", t.getDebitAccount());
-            case TRANSFER -> EventRequest.of(Events.TRANSFER, t.getCurrency())
+            case TRANSFER -> EventRequest.of(t.isCrossCurrency() ? Events.FX_TRANSFER : Events.TRANSFER, t.getCurrency())
                     .role("DEBIT", t.getDebitAccount()).role("CREDIT", t.getCreditAccount());
         };
-        accounting.raise(e.source(t.getReference()).narrative(narrative(t))
+        if (t.isCrossCurrency()) {
+            // Converted at the rate of the authorisation date
+            FxService.Conversion c = fx.convert(t.getAmount(), t.getCurrency(), t.getCreditCurrency(), dates.today(), true);
+            t.setCreditAmount(c.toAmount());
+            t.setExchangeRate(c.customerRate());
+            e.amount("CONVERTED", c.toAmount(), t.getCreditCurrency());
+        }
+        accounting.raise(e.source(t.getReference()).narrative(narrative(t)).valueDate(t.getValueDate())
                 .amount("PRINCIPAL", t.getAmount()).amount("CHARGE", t.getCharge()).build());
         return t;
     }

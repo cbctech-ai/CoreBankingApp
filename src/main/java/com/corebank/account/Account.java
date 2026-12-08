@@ -33,7 +33,7 @@ public class Account extends AuditedRecord {
 
     private String title;
 
-    /** For internal accounts: CASH, INTEREST_INCOME, INTEREST_EXPENSE, INSURANCE_PAYABLE, SUSPENSE. */
+    /** For internal accounts: CASH, INSURANCE_PAYABLE, SUSPENSE, INTEREST_RECEIVABLE, INTEREST_PAYABLE, POSITION. */
     private String internalCode;
 
     /** Product group of the arrangement that owns this account (used for GL mapping). */
@@ -66,7 +66,14 @@ public class Account extends AuditedRecord {
         this.currency = currency;
     }
 
+    /** Interest accrued to the general ledger (interest payable) and not yet capitalised, in whole cents. */
+    @Column(precision = 19, scale = 2)
+    private BigDecimal interestAccrualBooked = BigDecimal.ZERO;
+
     public boolean isCustomerAccount() { return category != AccountCategory.INTERNAL; }
+
+    /** Current and savings accounts are funds-checked on debits that ask for it. */
+    public boolean isFundsChecked() { return category == AccountCategory.CURRENT || category == AccountCategory.SAVINGS; }
 
     /** Funds available for debit, including any overdraft limit. Internal accounts are unrestricted. */
     public BigDecimal available() {
@@ -92,6 +99,8 @@ public class Account extends AuditedRecord {
     public void setInterestRate(BigDecimal interestRate) { this.interestRate = interestRate; }
     public BigDecimal getAccruedInterest() { return accruedInterest; }
     public void setAccruedInterest(BigDecimal accruedInterest) { this.accruedInterest = accruedInterest; }
+    public BigDecimal getInterestAccrualBooked() { return interestAccrualBooked == null ? BigDecimal.ZERO : interestAccrualBooked; }
+    public void setInterestAccrualBooked(BigDecimal v) { this.interestAccrualBooked = v; }
     public LocalDate getOpeningDate() { return openingDate; }
     public void setOpeningDate(LocalDate openingDate) { this.openingDate = openingDate; }
     public LocalDate getClosingDate() { return closingDate; }

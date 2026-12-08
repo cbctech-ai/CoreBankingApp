@@ -12,7 +12,11 @@ import java.util.Map;
 @Entity
 @Table(indexes = @Index(columnList = "sourceRef"))
 public class AccountingEvent {
-    public enum Status { POSTED, REVERSED, PENDING_VALUE_DATE }
+    /**
+     * POSTED: entries booked. REVERSED: booked, then reversed by another event. PENDING_VALUE_DATE: forward-valued,
+     * nothing booked yet; close of business books it when its value date arrives. CANCELLED: a pending event withdrawn.
+     */
+    public enum Status { POSTED, REVERSED, PENDING_VALUE_DATE, CANCELLED }
 
     @Id
     @Column(length = 30)
@@ -40,6 +44,16 @@ public class AccountingEvent {
     @Convert(converter = MapConverter.class)
     @Column(length = 1000)
     private Map<String, String> amounts = new LinkedHashMap<>();
+
+    @Convert(converter = MapConverter.class)
+    @Column(length = 500)
+    private Map<String, String> amountCurrencies = new LinkedHashMap<>();
+
+    /** Funds-check override given when the event was raised (kept for forward-valued events). */
+    private Boolean checkFunds;
+
+    /** Why a forward-valued event could not be booked yet (for example insufficient funds). */
+    private String lastError;
 
     protected AccountingEvent() {}
 
@@ -73,4 +87,11 @@ public class AccountingEvent {
     public void setReversedBy(String reversedBy) { this.reversedBy = reversedBy; }
     public Map<String, String> getRoles() { return roles; }
     public Map<String, String> getAmounts() { return amounts; }
+    public Map<String, String> getAmountCurrencies() { return amountCurrencies == null ? Map.of() : amountCurrencies; }
+    public void setAmountCurrencies(Map<String, String> m) { this.amountCurrencies = new LinkedHashMap<>(m); }
+    public Boolean getCheckFunds() { return checkFunds; }
+    public void setCheckFunds(Boolean checkFunds) { this.checkFunds = checkFunds; }
+    public String getLastError() { return lastError; }
+    public void setLastError(String lastError) { this.lastError = lastError; }
+    public void setBookingDate(LocalDate bookingDate) { this.bookingDate = bookingDate; }
 }

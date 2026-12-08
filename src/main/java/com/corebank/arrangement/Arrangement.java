@@ -61,6 +61,13 @@ public class Arrangement extends AuditedRecord {
         this.currency = currency;
     }
 
+    /** Deposits: interest accrued to date and not yet paid (booked to interest payable). */
+    @Column(precision = 19, scale = 2)
+    private BigDecimal interestAccrued = BigDecimal.ZERO;
+
+    public BigDecimal getInterestAccrued() { return interestAccrued == null ? BigDecimal.ZERO : interestAccrued; }
+    public void setInterestAccrued(BigDecimal v) { this.interestAccrued = v; }
+
     public String getArrangementId() { return arrangementId; }
     public String getProductId() { return productId; }
     public int getProductVersionNo() { return productVersionNo; }

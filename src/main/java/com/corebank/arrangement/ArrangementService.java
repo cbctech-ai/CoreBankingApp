@@ -306,6 +306,18 @@ public class ArrangementService {
     }
 
     public Map<String, Object> closeOfBusiness(LocalDate date) {
+        // 1. Daily interest accruals, before anything falls due or matures today
+        int accrued = 0;
+        for (Arrangement l : arrangements.findByLineAndStateIn(ProductLine.LENDING, EnumSet.of(ArrangementState.ACTIVE, ArrangementState.OVERDUE))) {
+            if (l.getRecordStatus() != RecordStatus.LIVE) continue;
+            lending.accrue(l, date);
+            accrued++;
+        }
+        for (Arrangement d : arrangements.findByLineAndStateIn(ProductLine.DEPOSITS, EnumSet.of(ArrangementState.ACTIVE))) {
+            if (d.getRecordStatus() != RecordStatus.LIVE) continue;
+            deposits.accrue(d, conditions.onDate(d.getArrangementId(), date), date);
+            accrued++;
+        }
         List<String> collected = lending.processDue(date, this::get);
         for (String line : collected) {
             String id = line.substring(0, line.indexOf(' '));
@@ -319,7 +331,7 @@ public class ArrangementService {
             systemActivity(d, ActivityType.MATURE, res);
             matured++;
         }
-        return Map.of("loansProcessed", collected.size(), "depositsMatured", matured);
+        return Map.of("arrangementsAccrued", accrued, "loansProcessed", collected.size(), "depositsMatured", matured);
     }
 
     // ================================================================ enquiries

@@ -13,6 +13,14 @@ public final class Events {
     public static final String DEPOSIT_INTEREST = "DEPOSIT.INTEREST";
     public static final String DEPOSIT_REPAYMENT = "DEPOSIT.REPAYMENT";
     public static final String ACCOUNT_CREDIT_INTEREST = "ACCOUNT.CREDIT.INTEREST";
+    /** Daily accruals: amount types ACCRUAL (book) and RELEASE (take back). */
+    public static final String LOAN_INTEREST_ACCRUAL = "LENDING.INTEREST.ACCRUAL";
+    public static final String DEPOSIT_INTEREST_ACCRUAL = "DEPOSIT.INTEREST.ACCRUAL";
+    public static final String ACCOUNT_INTEREST_ACCRUAL = "ACCOUNT.INTEREST.ACCRUAL";
+    /** Cross-currency transfer: PRINCIPAL in the debit currency, CONVERTED in the credit currency. */
+    public static final String FX_TRANSFER = "FT.TRANSFER.FX";
+    /** Close-of-business revaluation of currency positions: GAIN or LOSS in local currency. */
+    public static final String FX_REVALUATION = "FX.REVALUATION";
 
     private Events() {}
 }

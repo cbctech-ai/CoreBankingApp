@@ -101,14 +101,15 @@ business each raise an **accounting event**: an event type, the accounts playing
 | Accounting rule | One leg per row: side, target, amount type, transaction code, funds check. Target is `ROLE:<role>`, `INTERNAL:<code>` (internal account in the event currency) or `PL:<category>`. Legs whose amount is zero are skipped. Each amount type needs as many debit as credit legs, and an amount no rule books is refused. |
 | Transaction code | On every entry, with separate debit and credit wording (101 cash deposit, 200 loan disbursement, ...). |
 | Entries | `ACCOUNT` entries move customer or internal account balances; `PL` entries move P&L categories (no income or expense accounts). |
-| P&L category | `PL50000` loan interest, `PL51000` fees, `PL60000` credit interest, `PL61000` deposit interest. |
+| P&L category | `PL50000` loan interest, `PL51000` fees, `PL52000` FX revaluation, `PL60000` credit interest, `PL61000` deposit interest. |
 | GL line and mapping | Chart of accounts (assets, liabilities, equity, income, expense). Accounts map by product group, then internal code, then account category; P&L categories map directly. A mapping can name a separate line for debit balances, so overdrawn current accounts show as assets. |
 | Reversal | Reverses every entry of an event at once and links the two events. Teller reversals use it. |
 | Reports | Trial balance (accounts + P&L, zero per currency), GL balances, balance sheet (assets = liabilities + equity incl. current profit), P&L by GL line and category, daily journal. |
 
 Starter events: `TELLER.CASH.DEPOSIT`, `TELLER.CASH.WITHDRAWAL`, `FT.TRANSFER`, `AA.CHARGE`, `LENDING.DISBURSE`,
 `LENDING.INSURANCE.PREMIUM`, `LENDING.REPAYMENT`, `DEPOSIT.PLACEMENT`, `DEPOSIT.INTEREST`, `DEPOSIT.REPAYMENT`,
-`ACCOUNT.CREDIT.INTEREST`. A new module only needs its own event type and rules:
+`ACCOUNT.CREDIT.INTEREST`, `LENDING.INTEREST.ACCRUAL`, `DEPOSIT.INTEREST.ACCRUAL`, `ACCOUNT.INTEREST.ACCRUAL`,
+`FT.TRANSFER.FX`, `FX.REVALUATION`. A new module only needs its own event type and rules:
 
 ```json
 PUT /api/accounting/rules/SUSPENSE.CLEAR
@@ -123,7 +124,51 @@ PUT /api/accounting/rules/SUSPENSE.CLEAR
 | GET, PUT | `/api/accounting/gl-mappings` | GL mapping |
 | GET | `/api/accounting/events?sourceRef=&date=`, `/api/accounting/events/{ref}` | Events and their entries |
 | GET | `/api/accounting/journal?date=` | All entries booked on a date |
-| GET | `/api/accounting/trial-balance`, `/gl-balances`, `/balance-sheet?currency=`, `/profit-and-loss?currency=` | Reports |
+| GET | `/api/accounting/trial-balance`, `/gl-balances`, `/balance-sheet?currency=`, `/profit-and-loss?currency=` | Reports (`currency=ALL` consolidates into local currency) |
+| POST | `/api/accounting/events` | Raise an event directly (for a subsystem with no module here) |
+| POST | `/api/accounting/events/{ref}/reverse` | Reverse a booked event, or cancel a pending one |
+| GET | `/api/accounting/events/pending` | Forward-valued events waiting for their value date |
+| GET | `/api/accounting/accounts/{number}/value-dated-balance?date=` | Balance by value date |
+| GET, POST | `/api/accounting/fx-rates`, `/api/accounting/currencies`, `/api/accounting/fx-convert?amount=&from=&to=` | Exchange rates and conversion |
+| GET, POST | `/api/accounting/fx-positions`, `/api/accounting/fx-revaluation` | Currency positions, revalue now |
+
+### Value dating
+
+Every event and entry has a booking date (the business date it was booked) and a value date. An event raised with a
+**later** value date is checked straight away but booked nothing: it waits as `PENDING_VALUE_DATE` and close of
+business books it on the morning of its value date. If it would overdraw an account then, it stays pending with the
+reason and is tried again at the next close. Reversing a pending event cancels it. An **earlier** value date (up to
+30 days back for teller and transfers) books today with that value date. Teller and transfer inputs take an optional
+`valueDate`; the value-dated balance endpoint counts entries by value date.
+
+### Daily accruals
+
+Close of business accrues interest every day, so the P&L shows interest as it is earned rather than when it is paid:
+
+| What | Daily accrual (event) | When it is paid |
+|---|---|---|
+| Loans | Each instalment's interest spread evenly over the days of its period: Dr interest receivable, Cr loan interest income (`LENDING.INTEREST.ACCRUAL`) | Repayment takes the accrued part from interest receivable (`ACCRUED_INTEREST`) and any rest straight to income |
+| Term deposits | Simple interest to the end of the day, capped at maturity: Dr deposit interest expense, Cr interest payable (`DEPOSIT.INTEREST.ACCRUAL`) | Maturity or break pays from interest payable |
+| Current and savings | The existing daily credit interest, booked in whole cents: Dr credit interest expense, Cr interest payable (`ACCOUNT.INTEREST.ACCRUAL`) | Month-end capitalisation pays from interest payable |
+
+Accrual events carry `ACCRUAL` or `RELEASE` amounts: a rate cut, or interest waived on a loan payoff, releases what was
+over-accrued.
+
+### Multi-currency
+
+* **Rates**: one mid rate per currency against the local currency (`bank.local-currency`, default USD), dated, with a
+  spread. EUR and GBP are seeded; set new ones from the Accounting tab or `POST /api/accounting/fx-rates`.
+* **Local-currency equivalent**: every entry stores its rate and local amount at the booking date's mid rate.
+* **Cross-currency transfer** (`FT.TRANSFER.FX`): converts at the customer rate (mid plus spread) on the authorisation
+  date. Each currency balances on its own through the **position account** of that currency:
+  Dr customer USD / Cr `USD-POSITION`, then Dr `EUR-POSITION` / Cr customer EUR.
+* **Revaluation**: valued at today's mid rates, the positions should net to zero in local currency; what they do not
+  net to is the bank's foreign exchange result (the spread it earned plus rate moves). Close of business, or
+  `POST /api/accounting/fx-revaluation`, books the change to `PL52000` against the local-currency position.
+* **Reports**: per currency as before, or `currency=ALL` for a consolidated balance sheet and P&L in local currency at
+  today's mid rates.
+* The starter current and savings products allow USD, EUR and GBP (a database created before this change keeps its
+  existing product versions: add EUR and GBP with a new product version).
 
 ## Other flows
 
@@ -131,11 +176,16 @@ PUT /api/accounting/rules/SUSPENSE.CLEAR
 |---|---|
 | Customer | Input, then authorise. Authorising marks KYC as verified. |
 | Teller | Cash deposit and withdrawal on current or savings accounts, with an optional charge. |
-| Funds transfer | Same-currency transfer, funds checked at input and at authorisation; can be reversed. |
-| Close of business | Accrues account credit interest and capitalises it at month end, runs loan collection and deposit maturity, moves the business date. |
+| Funds transfer | Same-currency or cross-currency transfer, optional value date, funds checked at input and at authorisation; can be reversed. |
+| Close of business | Accrues and books interest on accounts, loans and deposits, capitalises account interest at month end, runs loan collection and deposit maturity, revalues currency positions, moves the business date and books forward-valued events that fall due. |
 
-Internal accounts are created per currency as `USD-CASH`, `USD-INSURANCE_PAYABLE` and `USD-SUSPENSE`
-(any other code used in a rule is created on first use). Income and expense go to P&L categories.
+Internal accounts are created per currency as `USD-CASH`, `USD-INSURANCE_PAYABLE`, `USD-SUSPENSE`,
+`USD-INTEREST_RECEIVABLE`, `USD-INTEREST_PAYABLE` and `USD-POSITION` (any other code used in a rule is created on
+first use). Income and expense go to P&L categories.
+
+On start-up the accounting setup adds whatever is missing (new codes, GL lines, mappings, rules, rates), so an
+existing database picks up this version's accounting. A rule you changed is kept unless it lacks an amount type the
+built-in modules now raise.
 
 ## REST API
 
@@ -202,11 +252,11 @@ src/main/java/com/corebank/
   arrangement/  arrangements, conditions, activities; engines for accounts, lending and deposits
   cob/       close of business batch, startup setup
 src/main/resources/static/index.html   web screen
-src/test/java/com/corebank/BankingFlowTest.java   end-to-end tests
+src/test/java/com/corebank/   end-to-end tests: banking flows, accounting engine, value dating / accruals / multi-currency
 ```
 
 ## Not built yet (candidates for next phases)
 
-Value-dated and forward entries, daily interest accruals, multi-currency with position accounts (part B of the accounting engine), login and roles, tiered and floating interest rates, cards, standing orders, payments
+Login and roles, tiered and floating interest rates, cards, standing orders, payments
 (SWIFT/ACH), charges and tariff setup, limits and collateral, loan penalty interest and
 restructuring, delivery (statements, advices), reporting, and audit history of amendments.

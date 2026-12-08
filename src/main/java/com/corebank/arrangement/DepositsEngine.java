@@ -63,15 +63,39 @@ public class DepositsEngine {
                 .divide(BigDecimal.valueOf(100L * basis), 2, RoundingMode.HALF_UP);
     }
 
+    /**
+     * Daily accrual for close of business: interest from the start date to the end of this day (capped at maturity),
+     * less what is already accrued, goes to interest payable.
+     */
+    public BigDecimal accrue(Arrangement arr, ConditionSet conds, LocalDate date) {
+        LocalDate to = date.plusDays(1).isAfter(arr.getMaturityDate()) ? arr.getMaturityDate() : date.plusDays(1);
+        BigDecimal delta = interest(arr, conds, to).subtract(arr.getInterestAccrued());
+        if (delta.signum() == 0) return delta;
+        bookAccrual(arr, delta.max(BigDecimal.ZERO), delta.min(BigDecimal.ZERO).negate(), "accrual " + date);
+        arr.setInterestAccrued(arr.getInterestAccrued().add(delta));
+        return delta;
+    }
+
+    private void bookAccrual(Arrangement arr, BigDecimal accrual, BigDecimal release, String what) {
+        accounting.raise(EventRequest.of(Events.DEPOSIT_INTEREST_ACCRUAL, arr.getCurrency()).source(arr.getArrangementId())
+                .narrative("Deposit interest " + what + " " + arr.getArrangementId())
+                .amount("ACCRUAL", accrual).amount("RELEASE", release).build());
+    }
+
     /** Pays interest to date, takes charges for the event, then pays the whole balance to the settlement account. */
     public String payout(Arrangement arr, ConditionSet conds, String event, ArrangementState endState) {
         LocalDate today = dates.today();
         String ref = arr.getArrangementId() + "-" + event;
         BigDecimal interest = interest(arr, conds, today.isAfter(arr.getMaturityDate()) ? arr.getMaturityDate() : today);
+        BigDecimal accrued = arr.getInterestAccrued();
+        BigDecimal fromAccrual = interest.min(accrued);
+        // Anything accrued beyond what is paid (e.g. a rate cut) is taken back first
+        bookAccrual(arr, BigDecimal.ZERO, accrued.subtract(fromAccrual), "release " + event);
+        arr.setInterestAccrued(BigDecimal.ZERO);
         if (interest.signum() > 0) {
             accounting.raise(EventRequest.of(Events.DEPOSIT_INTEREST, arr.getCurrency()).source(arr.getArrangementId())
                     .narrative("Deposit interest " + arr.getArrangementId()).role("DEPOSIT", arr.getAccountNumber())
-                    .amount("INTEREST", interest).build());
+                    .amount("ACCRUED_INTEREST", fromAccrual).amount("INTEREST", interest.subtract(fromAccrual)).build());
         }
         BigDecimal fees = charges.post(arr, conds, event, arr.getAmount(), arr.getAccountNumber(), arr.getArrangementId(), false);
         BigDecimal balance = accounts.get(arr.getAccountNumber()).getBalance();
