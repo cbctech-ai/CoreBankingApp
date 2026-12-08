@@ -9,4 +9,7 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntry, Long> 
     List<LedgerEntry> findByAccountNumberOrderByIdAsc(String accountNumber);
     List<LedgerEntry> findByAccountNumberAndBookingDateBetweenOrderByIdAsc(String accountNumber, LocalDate from, LocalDate to);
     List<LedgerEntry> findByTransactionRefOrderByIdAsc(String transactionRef);
+    List<LedgerEntry> findByEventRefOrderByIdAsc(String eventRef);
+    List<LedgerEntry> findByBookingDateOrderByIdAsc(LocalDate bookingDate);
+    List<LedgerEntry> findByPlCategoryOrderByIdAsc(String plCategory);
 }

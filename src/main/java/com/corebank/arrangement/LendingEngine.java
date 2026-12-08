@@ -3,13 +3,13 @@ package com.corebank.arrangement;
 import com.corebank.account.Account;
 import com.corebank.account.AccountCategory;
 import com.corebank.account.AccountService;
-import com.corebank.account.InternalAccounts;
 import com.corebank.common.BankDateService;
 import com.corebank.common.BusinessException;
 import com.corebank.common.IdGenerator;
 import com.corebank.common.RecordStatus;
-import com.corebank.ledger.Leg;
-import com.corebank.ledger.LedgerService;
+import com.corebank.accounting.AccountingService;
+import com.corebank.accounting.EventRequest;
+import com.corebank.accounting.Events;
 import com.corebank.product.Conditions;
 import com.corebank.product.PropertyClass;
 import org.springframework.stereotype.Service;
@@ -29,16 +29,16 @@ public class LendingEngine {
 
     private final InstallmentRepository installments;
     private final AccountService accounts;
-    private final LedgerService ledger;
+    private final AccountingService accounting;
     private final ChargeService charges;
     private final IdGenerator ids;
     private final BankDateService dates;
 
-    public LendingEngine(InstallmentRepository installments, AccountService accounts, LedgerService ledger,
+    public LendingEngine(InstallmentRepository installments, AccountService accounts, AccountingService accounting,
                          ChargeService charges, IdGenerator ids, BankDateService dates) {
         this.installments = installments;
         this.accounts = accounts;
-        this.ledger = ledger;
+        this.accounting = accounting;
         this.charges = charges;
         this.ids = ids;
         this.dates = dates;
@@ -82,7 +82,7 @@ public class LendingEngine {
         LocalDate today = dates.today();
         BigDecimal principal = arr.getAmount();
         Account loanAcc = accounts.openForArrangement(arr.getCustomerId(), AccountCategory.LOAN, arr.getCurrency(),
-                arr.getProductId() + " " + arr.getArrangementId(), authoriser);
+                arr.getProductId() + " " + arr.getArrangementId(), arr.getGroupId(), authoriser);
         arr.setAccountNumber(loanAcc.getAccountNumber());
         arr.setStartDate(today);
         arr.setMaturityDate(today.plusMonths(arr.getTermMonths()));
@@ -93,11 +93,11 @@ public class LendingEngine {
                 arr.getTermMonths(), today, scheduleType(conds), 1));
 
         String ref = arr.getArrangementId();
-        ledger.post(ref + "-DISB", "Loan disbursement " + ref, List.of(
-                Leg.debit(loanAcc.getAccountNumber(), principal),
-                Leg.credit(arr.getSettlementAccount(), principal)), false);
+        accounting.raise(EventRequest.of(Events.LOAN_DISBURSE, arr.getCurrency()).source(ref).narrative("Loan disbursement " + ref)
+                .role("LOAN", loanAcc.getAccountNumber()).role("SETTLEMENT", arr.getSettlementAccount())
+                .amount("PRINCIPAL", principal).build());
 
-        BigDecimal fees = charges.post(arr, conds, "NEW", principal, arr.getSettlementAccount(), ref + "-NEW", true);
+        BigDecimal fees = charges.post(arr, conds, "NEW", principal, arr.getSettlementAccount(), ref, true);
 
         BigDecimal premium = BigDecimal.ZERO;
         Conditions ins = conds.first(PropertyClass.INSURANCE);
@@ -105,9 +105,9 @@ public class LendingEngine {
             premium = ins.decimal("premiumAmount") != null ? ins.decimal("premiumAmount")
                     : principal.multiply(ins.decimalOrZero("premiumRate")).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
             if (premium.signum() > 0) {
-                String payable = accounts.internal(InternalAccounts.INSURANCE_PAYABLE, arr.getCurrency()).getAccountNumber();
-                ledger.post(ref + "-INS", "Loan insurance premium " + ins.text("provider"), List.of(
-                        Leg.debit(arr.getSettlementAccount(), premium), Leg.credit(payable, premium)), true);
+                accounting.raise(EventRequest.of(Events.LOAN_INSURANCE_PREMIUM, arr.getCurrency()).source(ref)
+                        .narrative("Loan insurance premium " + ins.text("provider"))
+                        .role("SETTLEMENT", arr.getSettlementAccount()).amount("PREMIUM", premium).build());
             }
         }
         return "Disbursed " + principal + " to " + arr.getSettlementAccount() + ", loan account " + loanAcc.getAccountNumber()
@@ -152,7 +152,7 @@ public class LendingEngine {
         BigDecimal outstandingBefore = arr.getOutstandingPrincipal();
         RepaymentResult r = apply(arr, all, sum(all), "PAYOFF");
         BigDecimal fees = charges.post(arr, conds, "PAYOFF", outstandingBefore, arr.getSettlementAccount(),
-                arr.getArrangementId() + "-PAYOFF", true);
+                arr.getArrangementId(), true);
         return new RepaymentResult(r.reference(), r.principalPaid(), r.interestPaid(), fees, r.outstandingPrincipal(), r.state());
     }
 
@@ -217,16 +217,10 @@ public class LendingEngine {
             }
         }
         String ref = arr.getArrangementId() + "-" + tag + ids.next("PAY_" + arr.getArrangementId(), 1);
-        BigDecimal total = principalPaid.add(interestPaid);
-        if (total.signum() > 0) {
-            List<Leg> legs = new ArrayList<>();
-            legs.add(Leg.debit(arr.getSettlementAccount(), total));
-            if (principalPaid.signum() > 0) legs.add(Leg.credit(arr.getAccountNumber(), principalPaid));
-            if (interestPaid.signum() > 0) {
-                legs.add(Leg.credit(accounts.internal(InternalAccounts.INTEREST_INCOME, arr.getCurrency()).getAccountNumber(), interestPaid));
-            }
-            ledger.post(ref, "Loan repayment " + arr.getArrangementId(), legs, true);
-        }
+        accounting.raise(EventRequest.of(Events.LOAN_REPAYMENT, arr.getCurrency()).source(arr.getArrangementId())
+                .narrative("Loan repayment " + arr.getArrangementId() + " " + tag)
+                .role("SETTLEMENT", arr.getSettlementAccount()).role("LOAN", arr.getAccountNumber())
+                .amount("PRINCIPAL", principalPaid).amount("INTEREST", interestPaid).build());
         arr.setOutstandingPrincipal(arr.getOutstandingPrincipal().subtract(principalPaid));
 
         List<Installment> stillUnpaid = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID)
