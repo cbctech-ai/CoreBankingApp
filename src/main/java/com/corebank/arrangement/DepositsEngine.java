@@ -3,11 +3,11 @@ package com.corebank.arrangement;
 import com.corebank.account.Account;
 import com.corebank.account.AccountCategory;
 import com.corebank.account.AccountService;
-import com.corebank.account.InternalAccounts;
 import com.corebank.common.BankDateService;
 import com.corebank.common.RecordStatus;
-import com.corebank.ledger.Leg;
-import com.corebank.ledger.LedgerService;
+import com.corebank.accounting.AccountingService;
+import com.corebank.accounting.EventRequest;
+import com.corebank.accounting.Events;
 import com.corebank.product.Conditions;
 import com.corebank.product.PropertyClass;
 import org.springframework.stereotype.Service;
@@ -24,13 +24,13 @@ import java.util.List;
 public class DepositsEngine {
 
     private final AccountService accounts;
-    private final LedgerService ledger;
+    private final AccountingService accounting;
     private final ChargeService charges;
     private final BankDateService dates;
 
-    public DepositsEngine(AccountService accounts, LedgerService ledger, ChargeService charges, BankDateService dates) {
+    public DepositsEngine(AccountService accounts, AccountingService accounting, ChargeService charges, BankDateService dates) {
         this.accounts = accounts;
-        this.ledger = ledger;
+        this.accounting = accounting;
         this.charges = charges;
         this.dates = dates;
     }
@@ -38,16 +38,17 @@ public class DepositsEngine {
     public String onNew(Arrangement arr, ConditionSet conds, String authoriser) {
         LocalDate today = dates.today();
         Account dep = accounts.openForArrangement(arr.getCustomerId(), AccountCategory.DEPOSIT, arr.getCurrency(),
-                arr.getProductId() + " " + arr.getArrangementId(), authoriser);
+                arr.getProductId() + " " + arr.getArrangementId(), arr.getGroupId(), authoriser);
         arr.setAccountNumber(dep.getAccountNumber());
         arr.setStartDate(today);
         arr.setMaturityDate(today.plusMonths(arr.getTermMonths()));
         arr.setOutstandingPrincipal(arr.getAmount());
         arr.setState(ArrangementState.ACTIVE);
-        ledger.post(arr.getArrangementId() + "-FUND", "Deposit funding " + arr.getArrangementId(), List.of(
-                Leg.debit(arr.getSettlementAccount(), arr.getAmount()),
-                Leg.credit(dep.getAccountNumber(), arr.getAmount())), true);
-        BigDecimal fees = charges.post(arr, conds, "NEW", arr.getAmount(), arr.getSettlementAccount(), arr.getArrangementId() + "-NEW", true);
+        accounting.raise(EventRequest.of(Events.DEPOSIT_PLACEMENT, arr.getCurrency()).source(arr.getArrangementId())
+                .narrative("Deposit placement " + arr.getArrangementId())
+                .role("SETTLEMENT", arr.getSettlementAccount()).role("DEPOSIT", dep.getAccountNumber())
+                .amount("PRINCIPAL", arr.getAmount()).build());
+        BigDecimal fees = charges.post(arr, conds, "NEW", arr.getAmount(), arr.getSettlementAccount(), arr.getArrangementId(), true);
         return "Deposit " + arr.getAmount() + " placed in " + dep.getAccountNumber() + " until " + arr.getMaturityDate()
                 + ", expected interest " + interest(arr, conds, arr.getMaturityDate()) + (fees.signum() > 0 ? ", charges " + fees : "");
     }
@@ -68,15 +69,17 @@ public class DepositsEngine {
         String ref = arr.getArrangementId() + "-" + event;
         BigDecimal interest = interest(arr, conds, today.isAfter(arr.getMaturityDate()) ? arr.getMaturityDate() : today);
         if (interest.signum() > 0) {
-            String expense = accounts.internal(InternalAccounts.INTEREST_EXPENSE, arr.getCurrency()).getAccountNumber();
-            ledger.post(ref + "-INT", "Deposit interest " + arr.getArrangementId(), List.of(
-                    Leg.debit(expense, interest), Leg.credit(arr.getAccountNumber(), interest)), false);
+            accounting.raise(EventRequest.of(Events.DEPOSIT_INTEREST, arr.getCurrency()).source(arr.getArrangementId())
+                    .narrative("Deposit interest " + arr.getArrangementId()).role("DEPOSIT", arr.getAccountNumber())
+                    .amount("INTEREST", interest).build());
         }
-        BigDecimal fees = charges.post(arr, conds, event, arr.getAmount(), arr.getAccountNumber(), ref, false);
+        BigDecimal fees = charges.post(arr, conds, event, arr.getAmount(), arr.getAccountNumber(), arr.getArrangementId(), false);
         BigDecimal balance = accounts.get(arr.getAccountNumber()).getBalance();
         if (balance.signum() > 0) {
-            ledger.post(ref + "-PAY", "Deposit payout " + arr.getArrangementId(), List.of(
-                    Leg.debit(arr.getAccountNumber(), balance), Leg.credit(arr.getSettlementAccount(), balance)), false);
+            accounting.raise(EventRequest.of(Events.DEPOSIT_REPAYMENT, arr.getCurrency()).source(arr.getArrangementId())
+                    .narrative("Deposit repayment " + arr.getArrangementId() + " " + event)
+                    .role("DEPOSIT", arr.getAccountNumber()).role("SETTLEMENT", arr.getSettlementAccount())
+                    .amount("PRINCIPAL", balance).build());
         }
         accounts.close(arr.getAccountNumber());
         arr.setOutstandingPrincipal(BigDecimal.ZERO);

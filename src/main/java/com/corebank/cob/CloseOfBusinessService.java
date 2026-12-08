@@ -4,13 +4,13 @@ import com.corebank.account.Account;
 import com.corebank.account.AccountCategory;
 import com.corebank.account.AccountRepository;
 import com.corebank.account.AccountService;
-import com.corebank.account.InternalAccounts;
 import com.corebank.arrangement.ArrangementService;
 import com.corebank.common.BankDate;
 import com.corebank.common.BankDateService;
 import com.corebank.common.RecordStatus;
-import com.corebank.ledger.Leg;
-import com.corebank.ledger.LedgerService;
+import com.corebank.accounting.AccountingService;
+import com.corebank.accounting.EventRequest;
+import com.corebank.accounting.Events;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,15 +36,15 @@ public class CloseOfBusinessService {
 
     private final AccountRepository accountRepo;
     private final AccountService accounts;
-    private final LedgerService ledger;
+    private final AccountingService accounting;
     private final ArrangementService arrangements;
     private final BankDateService dates;
 
-    public CloseOfBusinessService(AccountRepository accountRepo, AccountService accounts, LedgerService ledger,
+    public CloseOfBusinessService(AccountRepository accountRepo, AccountService accounts, AccountingService accounting,
                                   ArrangementService arrangements, BankDateService dates) {
         this.accountRepo = accountRepo;
         this.accounts = accounts;
-        this.ledger = ledger;
+        this.accounting = accounting;
         this.arrangements = arrangements;
         this.dates = dates;
     }
@@ -68,9 +68,9 @@ public class CloseOfBusinessService {
             if (monthEnd) {
                 BigDecimal pay = a.getAccruedInterest().setScale(2, RoundingMode.DOWN);
                 if (pay.signum() > 0) {
-                    String expense = accounts.internal(InternalAccounts.INTEREST_EXPENSE, a.getCurrency()).getAccountNumber();
-                    ledger.post("INT-" + a.getAccountNumber() + "-" + today, "Credit interest " + today.getMonth(),
-                            List.of(Leg.debit(expense, pay), Leg.credit(a.getAccountNumber(), pay)), false);
+                    accounting.raise(EventRequest.of(Events.ACCOUNT_CREDIT_INTEREST, a.getCurrency()).source(a.getAccountNumber())
+                            .narrative("Credit interest " + today.getMonth()).role("CUSTOMER", a.getAccountNumber())
+                            .amount("INTEREST", pay).build());
                     a.setAccruedInterest(a.getAccruedInterest().subtract(pay));
                     capitalised++;
                 }

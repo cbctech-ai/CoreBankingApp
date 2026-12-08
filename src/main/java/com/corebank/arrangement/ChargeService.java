@@ -1,9 +1,8 @@
 package com.corebank.arrangement;
 
-import com.corebank.account.AccountService;
-import com.corebank.account.InternalAccounts;
-import com.corebank.ledger.Leg;
-import com.corebank.ledger.LedgerService;
+import com.corebank.accounting.AccountingService;
+import com.corebank.accounting.EventRequest;
+import com.corebank.accounting.Events;
 import com.corebank.product.Conditions;
 import com.corebank.product.PropertyClass;
 import org.springframework.stereotype.Service;
@@ -11,19 +10,16 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.List;
 
 /** Calculates and posts CHARGE properties for an arrangement event (NEW, PAYOFF, MATURITY). */
 @Service
 @Transactional
 public class ChargeService {
 
-    private final AccountService accounts;
-    private final LedgerService ledger;
+    private final AccountingService accounting;
 
-    public ChargeService(AccountService accounts, LedgerService ledger) {
-        this.accounts = accounts;
-        this.ledger = ledger;
+    public ChargeService(AccountingService accounting) {
+        this.accounting = accounting;
     }
 
     public static BigDecimal amount(Conditions c, BigDecimal base) {
@@ -50,15 +46,15 @@ public class ChargeService {
      * @return total charged
      */
     public BigDecimal post(Arrangement arr, ConditionSet conds, String event, BigDecimal base, String payerAccount,
-                           String refPrefix, boolean checkFunds) {
+                           String sourceRef, boolean checkFunds) {
         BigDecimal total = BigDecimal.ZERO;
-        String income = accounts.internal(InternalAccounts.FEE_INCOME, arr.getCurrency()).getAccountNumber();
         for (Conditions c : conds.all(PropertyClass.CHARGE)) {
             if (!event.equals(c.text("event"))) continue;
             BigDecimal amt = amount(c, base);
             if (amt.signum() <= 0) continue;
-            ledger.post(refPrefix + "-" + c.propertyId(), c.propertyId() + " " + arr.getArrangementId(),
-                    List.of(Leg.debit(payerAccount, amt), Leg.credit(income, amt)), checkFunds);
+            accounting.raise(EventRequest.of(Events.CHARGE, arr.getCurrency()).source(sourceRef)
+                    .narrative(c.propertyId() + " " + arr.getArrangementId()).role("PAYER", payerAccount)
+                    .amount("CHARGE", amt).checkFunds(checkFunds).build());
             total = total.add(amt);
         }
         return total;

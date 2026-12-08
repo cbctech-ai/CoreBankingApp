@@ -36,6 +36,9 @@ public class Account extends AuditedRecord {
     /** For internal accounts: CASH, INTEREST_INCOME, INTEREST_EXPENSE, INSURANCE_PAYABLE, SUSPENSE. */
     private String internalCode;
 
+    /** Product group of the arrangement that owns this account (used for GL mapping). */
+    private String productGroup;
+
     @Column(precision = 19, scale = 2, nullable = false)
     private BigDecimal balance = BigDecimal.ZERO;
 
@@ -78,6 +81,8 @@ public class Account extends AuditedRecord {
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
     public String getInternalCode() { return internalCode; }
+    public String getProductGroup() { return productGroup; }
+    public void setProductGroup(String productGroup) { this.productGroup = productGroup; }
     public void setInternalCode(String internalCode) { this.internalCode = internalCode; }
     public BigDecimal getBalance() { return balance; }
     public void setBalance(BigDecimal balance) { this.balance = balance; }

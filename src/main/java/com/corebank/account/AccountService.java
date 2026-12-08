@@ -27,8 +27,9 @@ public class AccountService {
 
     /** Opens a live ledger account for an authorised arrangement. */
     public Account openForArrangement(String customerId, AccountCategory category, String currency, String title,
-                                      String authoriser) {
+                                      String productGroup, String authoriser) {
         Account a = new Account(ids.accountNumber(), category, currency);
+        a.setProductGroup(productGroup);
         a.setCustomerId(customerId);
         a.setTitle(title);
         a.setOpeningDate(dates.today());

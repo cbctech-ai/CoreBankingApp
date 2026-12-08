@@ -65,10 +65,15 @@ class BankingFlowTest {
 
     private BigDecimal bal(String acc) { return accounts.get(acc).getBalance(); }
 
+    @Autowired com.corebank.accounting.AccountingReportService reports;
+
+    @SuppressWarnings("unchecked")
     private void assertLedgerBalanced() {
-        BigDecimal total = accountRepo.findAll().stream().filter(a -> a.getCurrency().equals("USD"))
-                .map(Account::getBalance).reduce(BigDecimal.ZERO, BigDecimal::add);
-        assertEquals(0, total.signum(), "sum of all USD balances must be zero, was " + total);
+        Map<String, Object> tb = reports.trialBalance();
+        assertEquals(Boolean.TRUE, tb.get("balanced"), "trial balance (accounts + P&L) must be zero: " + tb.get("totalsByCurrency"));
+        Map<String, Object> bs = reports.balanceSheet("USD");
+        assertEquals(Boolean.TRUE, bs.get("balanced"), "assets must equal liabilities + equity: " + bs);
+        assertTrue(((List<?>) bs.get("unmapped")).isEmpty(), "every balance must map to a GL line");
     }
 
     private Map<String, Map<String, String>> loanInsurance() {

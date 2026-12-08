@@ -8,13 +8,13 @@ import com.corebank.common.BankDateService;
 import com.corebank.common.BusinessException;
 import com.corebank.common.IdGenerator;
 import com.corebank.common.RecordStatus;
-import com.corebank.ledger.Leg;
-import com.corebank.ledger.LedgerService;
+import com.corebank.accounting.AccountingService;
+import com.corebank.accounting.EventRequest;
+import com.corebank.accounting.Events;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -23,15 +23,15 @@ public class TransactionService {
 
     private final BankTransactionRepository repo;
     private final AccountService accounts;
-    private final LedgerService ledger;
+    private final AccountingService accounting;
     private final IdGenerator ids;
     private final BankDateService dates;
 
-    public TransactionService(BankTransactionRepository repo, AccountService accounts, LedgerService ledger,
+    public TransactionService(BankTransactionRepository repo, AccountService accounts, AccountingService accounting,
                               IdGenerator ids, BankDateService dates) {
         this.repo = repo;
         this.accounts = accounts;
-        this.ledger = ledger;
+        this.accounting = accounting;
         this.ids = ids;
         this.dates = dates;
     }
@@ -76,19 +76,18 @@ public class TransactionService {
         return repo.save(t);
     }
 
-    /** Authorise step: second user approves, and the ledger is posted. */
+    /** Authorise step: second user approves, and the transaction's accounting event is posted. */
     public BankTransaction authorise(String ref, String user) {
         BankTransaction t = get(ref);
         t.markAuthorised(user);
-        List<Leg> legs = new ArrayList<>();
-        legs.add(Leg.debit(t.getDebitAccount(), t.getAmount()));
-        legs.add(Leg.credit(t.getCreditAccount(), t.getAmount()));
-        if (t.getCharge().signum() > 0) {
-            String payer = t.getType() == TransactionType.CASH_DEPOSIT ? t.getCreditAccount() : t.getDebitAccount();
-            legs.add(Leg.debit(payer, t.getCharge()));
-            legs.add(Leg.credit(accounts.internal(InternalAccounts.FEE_INCOME, t.getCurrency()).getAccountNumber(), t.getCharge()));
-        }
-        ledger.post(t.getReference(), narrative(t), legs, true);
+        EventRequest.Builder e = switch (t.getType()) {
+            case CASH_DEPOSIT -> EventRequest.of(Events.CASH_DEPOSIT, t.getCurrency()).role("CUSTOMER", t.getCreditAccount());
+            case CASH_WITHDRAWAL -> EventRequest.of(Events.CASH_WITHDRAWAL, t.getCurrency()).role("CUSTOMER", t.getDebitAccount());
+            case TRANSFER -> EventRequest.of(Events.TRANSFER, t.getCurrency())
+                    .role("DEBIT", t.getDebitAccount()).role("CREDIT", t.getCreditAccount());
+        };
+        accounting.raise(e.source(t.getReference()).narrative(narrative(t))
+                .amount("PRINCIPAL", t.getAmount()).amount("CHARGE", t.getCharge()).build());
         return t;
     }
 
@@ -104,8 +103,7 @@ public class TransactionService {
         if (t.getRecordStatus() != RecordStatus.LIVE) {
             throw BusinessException.badRequest("Only authorised transactions can be reversed");
         }
-        String revRef = t.getReference() + "R";
-        ledger.reverse(t.getReference(), revRef);
+        String revRef = accounting.reverseSource(t.getReference(), "transaction reversed by " + user).get(0).getReference();
         t.setRecordStatus(RecordStatus.REVERSED);
         t.setReversalRef(revRef);
         return t;

@@ -89,6 +89,42 @@ a different user authorises it.
 | `COLLECT` | Lending (system) | Close of business takes due instalments from the settlement account, or marks them overdue. |
 | `MATURE` | Deposits (system) | Close of business pays principal plus interest (less MATURITY charges) to the settlement account. |
 
+## Accounting engine
+
+No module posts entries directly. Teller, transfers, arrangements (accounts, lending, deposits) and close of
+business each raise an **accounting event**: an event type, the accounts playing each role, and amounts by type.
+**Accounting rules** turn the event into balanced entries.
+
+| Concept | What it is |
+|---|---|
+| Accounting event | e.g. `LENDING.REPAYMENT` with roles `SETTLEMENT`, `LOAN` and amounts `PRINCIPAL`, `INTEREST`. Stored with a reference, its source record and status. |
+| Accounting rule | One leg per row: side, target, amount type, transaction code, funds check. Target is `ROLE:<role>`, `INTERNAL:<code>` (internal account in the event currency) or `PL:<category>`. Legs whose amount is zero are skipped. Each amount type needs as many debit as credit legs, and an amount no rule books is refused. |
+| Transaction code | On every entry, with separate debit and credit wording (101 cash deposit, 200 loan disbursement, ...). |
+| Entries | `ACCOUNT` entries move customer or internal account balances; `PL` entries move P&L categories (no income or expense accounts). |
+| P&L category | `PL50000` loan interest, `PL51000` fees, `PL60000` credit interest, `PL61000` deposit interest. |
+| GL line and mapping | Chart of accounts (assets, liabilities, equity, income, expense). Accounts map by product group, then internal code, then account category; P&L categories map directly. A mapping can name a separate line for debit balances, so overdrawn current accounts show as assets. |
+| Reversal | Reverses every entry of an event at once and links the two events. Teller reversals use it. |
+| Reports | Trial balance (accounts + P&L, zero per currency), GL balances, balance sheet (assets = liabilities + equity incl. current profit), P&L by GL line and category, daily journal. |
+
+Starter events: `TELLER.CASH.DEPOSIT`, `TELLER.CASH.WITHDRAWAL`, `FT.TRANSFER`, `AA.CHARGE`, `LENDING.DISBURSE`,
+`LENDING.INSURANCE.PREMIUM`, `LENDING.REPAYMENT`, `DEPOSIT.PLACEMENT`, `DEPOSIT.INTEREST`, `DEPOSIT.REPAYMENT`,
+`ACCOUNT.CREDIT.INTEREST`. A new module only needs its own event type and rules:
+
+```json
+PUT /api/accounting/rules/SUSPENSE.CLEAR
+[ {"side": "DEBIT",  "target": "INTERNAL:SUSPENSE",  "amountType": "AMOUNT", "transactionCode": "110"},
+  {"side": "CREDIT", "target": "ROLE:BENEFICIARY",   "amountType": "AMOUNT", "transactionCode": "110"} ]
+```
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET, PUT | `/api/accounting/rules`, `/api/accounting/rules/{eventType}` | List or replace rules |
+| GET, POST | `/api/accounting/transaction-codes`, `/pl-categories`, `/gl-lines` | Reference data |
+| GET, PUT | `/api/accounting/gl-mappings` | GL mapping |
+| GET | `/api/accounting/events?sourceRef=&date=`, `/api/accounting/events/{ref}` | Events and their entries |
+| GET | `/api/accounting/journal?date=` | All entries booked on a date |
+| GET | `/api/accounting/trial-balance`, `/gl-balances`, `/balance-sheet?currency=`, `/profit-and-loss?currency=` | Reports |
+
 ## Other flows
 
 | Flow | What happens |
@@ -96,11 +132,10 @@ a different user authorises it.
 | Customer | Input, then authorise. Authorising marks KYC as verified. |
 | Teller | Cash deposit and withdrawal on current or savings accounts, with an optional charge. |
 | Funds transfer | Same-currency transfer, funds checked at input and at authorisation; can be reversed. |
-| Ledger | Every balance change is a balanced double-entry posting; statements and a trial balance per currency. |
 | Close of business | Accrues account credit interest and capitalises it at month end, runs loan collection and deposit maturity, moves the business date. |
 
-Internal accounts are created per currency as `USD-CASH`, `USD-INTEREST_INCOME`, `USD-INTEREST_EXPENSE`,
-`USD-FEE_INCOME`, `USD-INSURANCE_PAYABLE` and `USD-SUSPENSE`.
+Internal accounts are created per currency as `USD-CASH`, `USD-INSURANCE_PAYABLE` and `USD-SUSPENSE`
+(any other code used in a rule is created on first use). Income and expense go to P&L categories.
 
 ## REST API
 
@@ -124,7 +159,7 @@ All POST requests accept an optional `X-User` header.
 | GET | `/api/accounts`, `/api/accounts/{no}`, `/api/accounts/{no}/statement` | Ledger accounts |
 | POST | `/api/accounts/{no}/restrict?restricted=true` | Posting restriction |
 | POST, GET | `/api/transactions`, `/{ref}/authorise`, `/{ref}/reject`, `/{ref}/reverse` | Teller and transfers |
-| GET | `/api/reports/trial-balance`, `/api/ledger/{ref}` | Reports |
+| GET | `/api/ledger/{ref}` | Entries of one posting |
 | GET, POST | `/api/cob/date`, `/api/cob/run`, `/api/cob/run-days?days=` | Close of business |
 
 A personal loan with a negotiated rate and loan insurance:
@@ -160,7 +195,8 @@ src/main/java/com/corebank/
   common/    audit + maker-checker base, business date, id sequences, error handling
   customer/  customers and KYC
   account/   accounts, internal (GL) accounts
-  ledger/    double-entry posting engine, statements, trial balance
+  ledger/    low-level posting core: account and P&L entries, balances, statements
+  accounting/  accounting engine: events, rules, transaction codes, P&L categories, GL lines and mappings, reports
   txn/       teller cash and funds transfers
   product/   product builder: lines, groups, property classes, properties, products, versions, starter catalogue
   arrangement/  arrangements, conditions, activities; engines for accounts, lending and deposits
@@ -171,6 +207,6 @@ src/test/java/com/corebank/BankingFlowTest.java   end-to-end tests
 
 ## Not built yet (candidates for next phases)
 
-Login and roles, multi-currency and FX, tiered and floating interest rates, cards, standing orders, payments
+Value-dated and forward entries, daily interest accruals, multi-currency with position accounts (part B of the accounting engine), login and roles, tiered and floating interest rates, cards, standing orders, payments
 (SWIFT/ACH), charges and tariff setup, limits and collateral, loan penalty interest and
 restructuring, delivery (statements, advices), reporting, and audit history of amendments.

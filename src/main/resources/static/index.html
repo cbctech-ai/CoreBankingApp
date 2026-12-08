@@ -144,18 +144,25 @@
   <div class="card" style="margin-top:20px"><h2 id="arrTitle">Arrangement</h2><div id="arrDetail"><p class="muted">Pick an arrangement.</p></div></div>
 </section>
 
-<section id="reports">
-  <div class="card"><h2>Trial balance</h2><div id="tb"></div></div>
+<section id="accounting">
+  <div class="grid" style="grid-template-columns:1fr 1fr">
+    <div class="card"><h2>Balance sheet</h2><div id="bs"></div></div>
+    <div class="card"><h2>Profit and loss</h2><div id="pnl"></div></div>
+  </div>
+  <div class="card" style="margin-top:20px"><h2>Trial balance</h2><div class="scroll" id="tb"></div></div>
+  <div class="card" style="margin-top:20px"><h2>Journal</h2><label class="muted">Booking date <input type="date" id="jDate" onchange="loadAccounting()"></label><div class="scroll" id="journal"></div></div>
+  <div class="card" style="margin-top:20px"><h2 id="evTitle">Accounting event</h2><div id="evDetail"><p class="muted">Click an event reference in the journal.</p></div></div>
+  <div class="card" style="margin-top:20px"><h2>Accounting rules</h2><p class="muted">Each event type turns into these legs. Change them with PUT /api/accounting/rules/{eventType}.</p><div class="scroll" id="rules"></div></div>
 </section>
 
 </main>
 <div id="toast"></div>
 <script>
-const tabs = [['customers','Customers'],['products','Product builder'],['arrangements','Arrangements'],['accounts','Accounts'],['teller','Teller & transfers'],['reports','Trial balance']];
+const tabs = [['customers','Customers'],['products','Product builder'],['arrangements','Arrangements'],['accounts','Accounts'],['teller','Teller & transfers'],['accounting','Accounting']];
 const nav = document.getElementById('tabs');
 tabs.forEach(([id,label]) => { const b=document.createElement('button'); b.textContent=label; b.onclick=()=>show(id); b.id='t-'+id; nav.appendChild(b); });
 function show(id){ tabs.forEach(([t])=>{document.getElementById(t).classList.toggle('on',t===id);document.getElementById('t-'+t).classList.toggle('on',t===id);});
-  ({customers:loadCustomers,products:loadProducts,arrangements:loadArrangements,accounts:loadAccounts,teller:loadTxns,reports:loadTb})[id](); }
+  ({customers:loadCustomers,products:loadProducts,arrangements:loadArrangements,accounts:loadAccounts,teller:loadTxns,accounting:loadAccounting})[id](); }
 
 const esc = v => v==null ? '' : String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = v => v==null ? '' : Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -186,7 +193,7 @@ async function loadAccounts(){ const d=await api('GET','/api/accounts'); documen
   ['Account',r=>`<a href="#" onclick="return stmt('${esc(r.accountNumber)}')">${esc(r.accountNumber)}</a>`],['Customer',r=>esc(r.customerId)],['Category',r=>esc(r.category)],['Ccy',r=>esc(r.currency)],
   ['Balance',r=>money(r.balance),'n'],['Limit',r=>money(r.overdraftLimit),'n'],['Rate',r=>esc(r.interestRate)+'%'],['Status',r=>pill(r.recordStatus)]], d); }
 async function stmt(acc){ const d=await api('GET',`/api/accounts/${acc}/statement`); document.getElementById('stmtTitle').textContent='Statement '+acc;
-  document.getElementById('stmt').innerHTML = d.length? table([['Date',r=>esc(r.bookingDate)],['Reference',r=>esc(r.transactionRef)],['Narrative',r=>esc(r.narrative)],
+  document.getElementById('stmt').innerHTML = d.length? table([['Date',r=>esc(r.bookingDate)],['Code',r=>esc(r.transactionCode)],['Event',r=>esc(r.eventRef)],['Narrative',r=>esc(r.narrative)+(r.reversal?' '+pill('REVERSED'):'')],
   ['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n'],['Balance',r=>money(r.balanceAfter),'n']], d) : '<p class="muted">No entries yet.</p>'; return false; }
 
 function txnType(t){ document.getElementById('lDebit').style.display = t==='CASH_DEPOSIT'?'none':''; document.getElementById('lCredit').style.display = t==='CASH_WITHDRAWAL'?'none':''; }
@@ -290,9 +297,29 @@ async function inputActivity(id){
   if(type==='REPAY' && document.getElementById('actAmount').value) body.inputs={amount:document.getElementById('actAmount').value};
   try{ const r=await api('POST',`/api/arrangements/${id}/activities`,body); toast(`${r.reference} input. A second user must authorise it.`,true); loadArrangements(); showArr(id);} catch(err){ toast(err.message);} }
 
-async function loadTb(){ const d=await api('GET','/api/reports/trial-balance'); document.getElementById('tb').innerHTML = table([
-  ['Account',r=>esc(r.accountNumber)],['Category',r=>esc(r.category)],['Title',r=>esc(r.title)],['Ccy',r=>esc(r.currency)],['Balance',r=>money(r.balance),'n']], d.accounts)
-  + `<p>Totals: ${Object.entries(d.totalsByCurrency).map(([c,v])=>esc(c)+' '+money(v)).join(', ')} ${d.balanced?pill('LIVE').replace('LIVE','Balanced'):pill('REVERSED').replace('REVERSED','Out of balance')}</p>`; }
+async function loadAccounting(){
+  const [bs, pnl, tb, journal, rules] = await Promise.all([api('GET','/api/accounting/balance-sheet'),api('GET','/api/accounting/profit-and-loss'),
+    api('GET','/api/accounting/trial-balance'),api('GET','/api/accounting/journal'+(document.getElementById('jDate').value?'?date='+document.getElementById('jDate').value:'')),api('GET','/api/accounting/rules')]);
+  const glt = rows => table([['GL line',r=>esc(r.glLine)],['Description',r=>esc(r.description)],['Amount',r=>money(r.amount),'n']], rows);
+  const ok = b => b ? '<span class="pill LIVE">Balanced</span>' : '<span class="pill REVERSED">Out of balance</span>';
+  document.getElementById('bs').innerHTML = `<p class="muted">${esc(bs.currency)}</p><b>Assets</b>${glt(bs.assets)}<p class="n"><b>Total assets ${money(bs.totalAssets)}</b></p>`
+    + `<b>Liabilities</b>${glt(bs.liabilities)}<p><b>Total liabilities ${money(bs.totalLiabilities)}</b></p>`
+    + `<b>Equity</b>${glt(bs.equity)}<p>Current period profit ${money(bs.currentPeriodProfit)} · <b>Total equity ${money(bs.totalEquity)}</b></p>`
+    + (bs.unmapped.length?`<p class="muted">Not mapped to a GL line:</p>${glt(bs.unmapped)}`:'') + ok(bs.balanced);
+  document.getElementById('pnl').innerHTML = `<b>Income</b>${glt(pnl.income)}<b>Expense</b>${glt(pnl.expense)}`
+    + `<p><b>Net profit ${money(pnl.netProfit)}</b></p><b>By P&L category</b>` + table([['Category',r=>esc(r.plCategory)],['Description',r=>esc(r.description)],['Amount',r=>money(r.amount),'n']], pnl.byCategory);
+  document.getElementById('tb').innerHTML = table([['Kind',r=>esc(r.kind)],['Account / category',r=>esc(r.key)],['Title',r=>esc(r.title)],['GL line',r=>esc(r.glLine)],['Ccy',r=>esc(r.currency)],['Balance',r=>money(r.balance),'n']], tb.lines)
+    + `<p>Totals: ${Object.entries(tb.totalsByCurrency).map(([c,v])=>esc(c)+' '+money(v)).join(', ')} ${ok(tb.balanced)}</p>`;
+  document.getElementById('journal').innerHTML = journal.length ? table([['Event',r=>`<a href="#" onclick="return showEvent('${esc(r.eventRef)}')">${esc(r.eventRef)}</a>`],['Code',r=>esc(r.transactionCode)],
+    ['Account / P&L',r=>esc(r.accountNumber||('PL '+r.plCategory))],['Narrative',r=>esc(r.narrative)],['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n']], journal)
+    : '<p class="muted">No entries on this date.</p>';
+  document.getElementById('rules').innerHTML = table([['Event type',r=>esc(r.eventType)],['Leg',r=>r.legNo],['Side',r=>esc(r.side)],['Target',r=>esc(r.target)],['Amount',r=>esc(r.amountType)],['Code',r=>esc(r.transactionCode)],['Funds check',r=>r.checkFunds?'Yes':'']], rules);
+}
+async function showEvent(ref){ const d = await api('GET',`/api/accounting/events/${ref}`); const e=d.event;
+  document.getElementById('evTitle').textContent = `${ref} · ${e.eventType} · ${e.status}`;
+  document.getElementById('evDetail').innerHTML = `<p class="muted">Source ${esc(e.sourceRef)} · ${esc(e.narrative)}${e.reversalOf?' · reverses '+esc(e.reversalOf):''}${e.reversedBy?' · reversed by '+esc(e.reversedBy):''}</p>`
+    + table([['Code',r=>esc(r.transactionCode)],['Account / P&L',r=>esc(r.accountNumber||('PL '+r.plCategory))],['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n']], d.entries);
+  return false; }
 
 async function loadDate(){ const d=await api('GET','/api/cob/date'); document.getElementById('bankDate').textContent='Business date '+d.today; }
 async function runCob(){ try{ const r=await api('POST','/api/cob/run'); toast(`Closed ${r.businessDateClosed}. New date ${r.newBusinessDate}.`,true); loadDate(); show(document.querySelector('section.on').id); } catch(err){ toast(err.message); } }

@@ -28,13 +28,13 @@ public class AccountsEngine {
 
     public String onNew(Arrangement arr, ProductGroup group, ConditionSet conds, String authoriser) {
         Account a = accounts.openForArrangement(arr.getCustomerId(), group.getAccountCategory(), arr.getCurrency(),
-                arr.getProductId() + " " + arr.getArrangementId(), authoriser);
+                arr.getProductId() + " " + arr.getArrangementId(), group.getId(), authoriser);
         arr.setAccountNumber(a.getAccountNumber());
         arr.setStartDate(dates.today());
         arr.setState(ArrangementState.ACTIVE);
         sync(arr, conds);
         String payer = arr.getSettlementAccount() != null ? arr.getSettlementAccount() : a.getAccountNumber();
-        BigDecimal fee = charges.post(arr, conds, "NEW", BigDecimal.ZERO, payer, arr.getArrangementId() + "-NEW",
+        BigDecimal fee = charges.post(arr, conds, "NEW", BigDecimal.ZERO, payer, arr.getArrangementId(),
                 arr.getSettlementAccount() != null);
         return "Account " + a.getAccountNumber() + " opened (" + group.getAccountCategory() + ")"
                 + (fee.signum() > 0 ? ", charges " + fee : "");

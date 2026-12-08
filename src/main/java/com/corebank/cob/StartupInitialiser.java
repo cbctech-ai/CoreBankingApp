@@ -13,13 +13,16 @@ public class StartupInitialiser implements ApplicationRunner {
 
     private final AccountService accounts;
     private final com.corebank.product.CatalogSeeder seeder;
+    private final com.corebank.accounting.AccountingSeeder accountingSeeder;
     private final BankDateService dates;
     private final String localCurrency;
 
-    public StartupInitialiser(AccountService accounts, com.corebank.product.CatalogSeeder seeder, BankDateService dates,
+    public StartupInitialiser(AccountService accounts, com.corebank.product.CatalogSeeder seeder,
+                              com.corebank.accounting.AccountingSeeder accountingSeeder, BankDateService dates,
                               @Value("${bank.local-currency:USD}") String localCurrency) {
         this.accounts = accounts;
         this.seeder = seeder;
+        this.accountingSeeder = accountingSeeder;
         this.dates = dates;
         this.localCurrency = localCurrency;
     }
@@ -28,6 +31,7 @@ public class StartupInitialiser implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         dates.current();
         accounts.ensureInternalAccounts(localCurrency);
+        accountingSeeder.seedIfEmpty();
         seeder.seedIfEmpty(localCurrency);
     }
 }
