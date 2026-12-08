@@ -1,0 +1,262 @@
+package com.corebank.arrangement;
+
+import com.corebank.account.Account;
+import com.corebank.account.AccountCategory;
+import com.corebank.account.AccountService;
+import com.corebank.account.InternalAccounts;
+import com.corebank.common.BankDateService;
+import com.corebank.common.BusinessException;
+import com.corebank.common.IdGenerator;
+import com.corebank.common.RecordStatus;
+import com.corebank.ledger.Leg;
+import com.corebank.ledger.LedgerService;
+import com.corebank.product.Conditions;
+import com.corebank.product.PropertyClass;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.*;
+
+/** LENDING line: disbursement, schedule, repayment, payoff, overdue handling, rate changes. */
+@Service
+@Transactional
+public class LendingEngine {
+
+    static final EnumSet<Installment.Status> UNPAID = EnumSet.of(Installment.Status.DUE, Installment.Status.OVERDUE);
+
+    private final InstallmentRepository installments;
+    private final AccountService accounts;
+    private final LedgerService ledger;
+    private final ChargeService charges;
+    private final IdGenerator ids;
+    private final BankDateService dates;
+
+    public LendingEngine(InstallmentRepository installments, AccountService accounts, LedgerService ledger,
+                         ChargeService charges, IdGenerator ids, BankDateService dates) {
+        this.installments = installments;
+        this.accounts = accounts;
+        this.ledger = ledger;
+        this.charges = charges;
+        this.ids = ids;
+        this.dates = dates;
+    }
+
+    /** Checks the loan insurance condition against the loan amount. */
+    public static void validateInsurance(Conditions ins, BigDecimal principal) {
+        if (ins == null) return;
+        if (!ins.bool("insured")) {
+            if (ins.text("reason") == null) {
+                throw BusinessException.badRequest("Loan insurance: give a reason when the loan is not insured");
+            }
+            return;
+        }
+        if (!ins.bool("lifeCover") && !ins.bool("disabilityCover")) {
+            throw BusinessException.badRequest("Loan insurance: choose life cover, disability cover, or both");
+        }
+        if (ins.text("provider") == null) throw BusinessException.badRequest("Loan insurance: provider is required");
+        cover("Life", ins.bool("lifeCover"), ins.decimal("lifeCoverAmount"), principal);
+        cover("Disability", ins.bool("disabilityCover"), ins.decimal("disabilityCoverAmount"), principal);
+    }
+
+    private static void cover(String name, boolean flag, BigDecimal amount, BigDecimal principal) {
+        if (!flag) return;
+        if (amount == null || amount.signum() <= 0) {
+            throw BusinessException.badRequest("Loan insurance: " + name + " cover amount is required");
+        }
+        if (amount.compareTo(principal) > 0) {
+            throw BusinessException.badRequest("Loan insurance: " + name + " cover amount cannot exceed the loan amount");
+        }
+    }
+
+    /** Insurance type derived from the cover flags when not given. */
+    public static String insuranceType(Conditions ins) {
+        if (ins.text("insuranceType") != null) return ins.text("insuranceType");
+        return ins.bool("lifeCover") && ins.bool("disabilityCover") ? "LIFE_AND_DISABILITY"
+                : ins.bool("lifeCover") ? "LIFE" : "DISABILITY";
+    }
+
+    public String onNew(Arrangement arr, ConditionSet conds, String authoriser) {
+        LocalDate today = dates.today();
+        BigDecimal principal = arr.getAmount();
+        Account loanAcc = accounts.openForArrangement(arr.getCustomerId(), AccountCategory.LOAN, arr.getCurrency(),
+                arr.getProductId() + " " + arr.getArrangementId(), authoriser);
+        arr.setAccountNumber(loanAcc.getAccountNumber());
+        arr.setStartDate(today);
+        arr.setMaturityDate(today.plusMonths(arr.getTermMonths()));
+        arr.setOutstandingPrincipal(principal);
+        arr.setState(ArrangementState.ACTIVE);
+
+        installments.saveAll(ScheduleCalculator.build(arr.getArrangementId(), principal, rate(conds),
+                arr.getTermMonths(), today, scheduleType(conds), 1));
+
+        String ref = arr.getArrangementId();
+        ledger.post(ref + "-DISB", "Loan disbursement " + ref, List.of(
+                Leg.debit(loanAcc.getAccountNumber(), principal),
+                Leg.credit(arr.getSettlementAccount(), principal)), false);
+
+        BigDecimal fees = charges.post(arr, conds, "NEW", principal, arr.getSettlementAccount(), ref + "-NEW", true);
+
+        BigDecimal premium = BigDecimal.ZERO;
+        Conditions ins = conds.first(PropertyClass.INSURANCE);
+        if (ins != null && ins.bool("insured")) {
+            premium = ins.decimal("premiumAmount") != null ? ins.decimal("premiumAmount")
+                    : principal.multiply(ins.decimalOrZero("premiumRate")).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+            if (premium.signum() > 0) {
+                String payable = accounts.internal(InternalAccounts.INSURANCE_PAYABLE, arr.getCurrency()).getAccountNumber();
+                ledger.post(ref + "-INS", "Loan insurance premium " + ins.text("provider"), List.of(
+                        Leg.debit(arr.getSettlementAccount(), premium), Leg.credit(payable, premium)), true);
+            }
+        }
+        return "Disbursed " + principal + " to " + arr.getSettlementAccount() + ", loan account " + loanAcc.getAccountNumber()
+                + ", charges " + fees + ", insurance premium " + premium;
+    }
+
+    static BigDecimal rate(ConditionSet conds) {
+        Conditions c = conds.first(PropertyClass.INTEREST);
+        return c == null ? BigDecimal.ZERO : c.decimalOrZero("rate");
+    }
+
+    static ScheduleCalculator.Type scheduleType(ConditionSet conds) {
+        Conditions c = conds.first(PropertyClass.PAYMENT_SCHEDULE);
+        return c == null || c.text("repaymentType") == null ? ScheduleCalculator.Type.ANNUITY
+                : ScheduleCalculator.Type.valueOf(c.text("repaymentType"));
+    }
+
+    /** Pays instalments already due, oldest first, interest before principal. No amount = everything due. */
+    public RepaymentResult repay(Arrangement arr, BigDecimal amount) {
+        List<Installment> due = dueInstallments(arr.getArrangementId(), dates.today());
+        BigDecimal totalDue = sum(due);
+        if (totalDue.signum() == 0) throw BusinessException.badRequest("Nothing is due on " + arr.getArrangementId());
+        BigDecimal pay = amount == null ? totalDue : amount;
+        if (pay.signum() <= 0) throw BusinessException.badRequest("Repayment amount must be positive");
+        if (pay.compareTo(totalDue) > 0) {
+            throw BusinessException.badRequest("Amount " + pay + " exceeds the amount due " + totalDue + "; use PAYOFF to settle early");
+        }
+        return apply(arr, due, pay, "REP");
+    }
+
+    public BigDecimal amountDue(Arrangement arr) {
+        return sum(dueInstallments(arr.getArrangementId(), dates.today()));
+    }
+
+    /** Early settlement: everything due, plus remaining principal (future interest waived), plus PAYOFF charges. */
+    public RepaymentResult payoff(Arrangement arr, ConditionSet conds) {
+        LocalDate today = dates.today();
+        List<Installment> all = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID);
+        for (Installment i : all) {
+            if (i.getDueDate().isAfter(today)) i.setInterestPaid(i.getInterestDue());
+        }
+        BigDecimal outstandingBefore = arr.getOutstandingPrincipal();
+        RepaymentResult r = apply(arr, all, sum(all), "PAYOFF");
+        BigDecimal fees = charges.post(arr, conds, "PAYOFF", outstandingBefore, arr.getSettlementAccount(),
+                arr.getArrangementId() + "-PAYOFF", true);
+        return new RepaymentResult(r.reference(), r.principalPaid(), r.interestPaid(), fees, r.outstandingPrincipal(), r.state());
+    }
+
+    /** Close of business: collect what is due as far as funds allow, then flag anything unpaid as overdue. */
+    public List<String> processDue(LocalDate date, java.util.function.Function<String, Arrangement> loader) {
+        List<String> touched = new ArrayList<>();
+        List<Installment> due = installments.findByStatusInAndDueDateLessThanEqualOrderByArrangementIdAscNumberAsc(UNPAID, date);
+        for (String id : due.stream().map(Installment::getArrangementId).distinct().toList()) {
+            Arrangement arr = loader.apply(id);
+            if (arr.getRecordStatus() != RecordStatus.LIVE || !arr.isRunning()) continue;
+            List<Installment> mine = due.stream().filter(i -> i.getArrangementId().equals(id)).toList();
+            BigDecimal owed = sum(mine);
+            BigDecimal available = accounts.get(arr.getSettlementAccount()).available().max(BigDecimal.ZERO);
+            BigDecimal pay = owed.min(available);
+            if (pay.signum() > 0) apply(arr, mine, pay, "AUTO");
+            for (Installment i : mine) {
+                if (i.getStatus() != Installment.Status.PAID) i.setStatus(Installment.Status.OVERDUE);
+            }
+            if (mine.stream().anyMatch(i -> i.getStatus() == Installment.Status.OVERDUE)) arr.setState(ArrangementState.OVERDUE);
+            touched.add(id + (pay.signum() > 0 ? " collected " + pay : " nothing collected"));
+        }
+        return touched;
+    }
+
+    /** New interest rate: rebuilds the instalments that are not yet due from the remaining principal. */
+    public String reschedule(Arrangement arr, ConditionSet conds) {
+        LocalDate today = dates.today();
+        List<Installment> unpaid = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID);
+        List<Installment> future = unpaid.stream().filter(i -> i.getDueDate().isAfter(today)).toList();
+        if (future.isEmpty()) return "No future instalments to reschedule";
+        if (future.stream().anyMatch(i -> i.getPrincipalPaid().signum() > 0 || i.getInterestPaid().signum() > 0)) {
+            throw BusinessException.badRequest("A future instalment is partly paid; cannot reschedule");
+        }
+        BigDecimal pastDuePrincipal = unpaid.stream().filter(i -> !i.getDueDate().isAfter(today))
+                .map(Installment::principalOutstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal remaining = arr.getOutstandingPrincipal().subtract(pastDuePrincipal);
+        int first = future.get(0).getNumber();
+        LocalDate from = future.get(0).getDueDate().minusMonths(1);
+        installments.deleteAll(future);
+        installments.flush();
+        installments.saveAll(ScheduleCalculator.build(arr.getArrangementId(), remaining, rate(conds), future.size(), from,
+                scheduleType(conds), first));
+        return "Rescheduled " + future.size() + " instalments at " + rate(conds) + "%";
+    }
+
+    private RepaymentResult apply(Arrangement arr, List<Installment> targets, BigDecimal amount, String tag) {
+        BigDecimal remaining = amount, principalPaid = BigDecimal.ZERO, interestPaid = BigDecimal.ZERO;
+        LocalDate today = dates.today();
+        for (Installment i : targets) {
+            if (remaining.signum() <= 0) break;
+            BigDecimal interest = i.interestOutstanding().min(remaining);
+            i.setInterestPaid(i.getInterestPaid().add(interest));
+            remaining = remaining.subtract(interest);
+            interestPaid = interestPaid.add(interest);
+            BigDecimal principal = i.principalOutstanding().min(remaining);
+            i.setPrincipalPaid(i.getPrincipalPaid().add(principal));
+            remaining = remaining.subtract(principal);
+            principalPaid = principalPaid.add(principal);
+            if (i.outstanding().signum() == 0) {
+                i.setStatus(Installment.Status.PAID);
+                i.setPaidDate(today);
+            }
+        }
+        String ref = arr.getArrangementId() + "-" + tag + ids.next("PAY_" + arr.getArrangementId(), 1);
+        BigDecimal total = principalPaid.add(interestPaid);
+        if (total.signum() > 0) {
+            List<Leg> legs = new ArrayList<>();
+            legs.add(Leg.debit(arr.getSettlementAccount(), total));
+            if (principalPaid.signum() > 0) legs.add(Leg.credit(arr.getAccountNumber(), principalPaid));
+            if (interestPaid.signum() > 0) {
+                legs.add(Leg.credit(accounts.internal(InternalAccounts.INTEREST_INCOME, arr.getCurrency()).getAccountNumber(), interestPaid));
+            }
+            ledger.post(ref, "Loan repayment " + arr.getArrangementId(), legs, true);
+        }
+        arr.setOutstandingPrincipal(arr.getOutstandingPrincipal().subtract(principalPaid));
+
+        List<Installment> stillUnpaid = installments.findByArrangementIdAndStatusInOrderByNumberAsc(arr.getArrangementId(), UNPAID)
+                .stream().filter(i -> i.getStatus() != Installment.Status.PAID).toList();
+        if (arr.getOutstandingPrincipal().signum() == 0 && stillUnpaid.isEmpty()) {
+            arr.setState(ArrangementState.SETTLED);
+            arr.setRecordStatus(RecordStatus.CLOSED);
+            accounts.close(arr.getAccountNumber());
+        } else if (stillUnpaid.stream().noneMatch(i -> !i.getDueDate().isAfter(today))) {
+            arr.setState(ArrangementState.ACTIVE);
+        }
+        return new RepaymentResult(ref, principalPaid, interestPaid, BigDecimal.ZERO, arr.getOutstandingPrincipal(), arr.getState());
+    }
+
+    private List<Installment> dueInstallments(String id, LocalDate today) {
+        return installments.findByArrangementIdAndStatusInOrderByNumberAsc(id, UNPAID).stream()
+                .filter(i -> !i.getDueDate().isAfter(today)).toList();
+    }
+
+    private static BigDecimal sum(List<Installment> l) {
+        return l.stream().map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    public record RepaymentResult(String reference, BigDecimal principalPaid, BigDecimal interestPaid, BigDecimal charges,
+                                  BigDecimal outstandingPrincipal, ArrangementState state) {
+        @Override
+        public String toString() {
+            return "Paid principal " + principalPaid + ", interest " + interestPaid
+                    + (charges.signum() > 0 ? ", charges " + charges : "") + "; outstanding " + outstandingPrincipal
+                    + " (" + reference + ")";
+        }
+    }
+}
