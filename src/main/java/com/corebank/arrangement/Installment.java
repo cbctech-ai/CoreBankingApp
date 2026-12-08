@@ -28,6 +28,9 @@ public class Installment {
     /** Principal outstanding after this instalment is paid. */
     @Column(precision = 19, scale = 2) private BigDecimal closingPrincipal;
 
+    /** Interest of this instalment accrued so far (booked to interest receivable). */
+    @Column(precision = 19, scale = 2) private BigDecimal interestAccrued = BigDecimal.ZERO;
+
     @Enumerated(EnumType.STRING)
     private Status status = Status.DUE;
 
@@ -60,6 +63,10 @@ public class Installment {
     public void setPrincipalPaid(BigDecimal principalPaid) { this.principalPaid = principalPaid; }
     public BigDecimal getInterestPaid() { return interestPaid; }
     public void setInterestPaid(BigDecimal interestPaid) { this.interestPaid = interestPaid; }
+    public BigDecimal getInterestAccrued() { return interestAccrued == null ? BigDecimal.ZERO : interestAccrued; }
+    public void setInterestAccrued(BigDecimal v) { this.interestAccrued = v; }
+    /** Accrued interest not yet received. */
+    public BigDecimal accruedUnpaid() { return getInterestAccrued().subtract(interestPaid).max(BigDecimal.ZERO); }
     public BigDecimal getClosingPrincipal() { return closingPrincipal; }
     public Status getStatus() { return status; }
     public void setStatus(Status status) { this.status = status; }

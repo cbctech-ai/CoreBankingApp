@@ -35,6 +35,14 @@ public class BankTransaction extends AuditedRecord {
 
     private String narrative;
     private LocalDate valueDate;
+
+    /** Cross-currency transfers: what the credit account receives, and the customer rate used. */
+    @Column(length = 3)
+    private String creditCurrency;
+    @Column(precision = 19, scale = 2)
+    private BigDecimal creditAmount;
+    @Column(precision = 19, scale = 8)
+    private BigDecimal exchangeRate;
     private String reversalRef;
 
     protected BankTransaction() {}
@@ -62,5 +70,12 @@ public class BankTransaction extends AuditedRecord {
     public String getNarrative() { return narrative; }
     public LocalDate getValueDate() { return valueDate; }
     public String getReversalRef() { return reversalRef; }
+    public String getCreditCurrency() { return creditCurrency; }
+    public void setCreditCurrency(String c) { this.creditCurrency = c; }
+    public BigDecimal getCreditAmount() { return creditAmount; }
+    public void setCreditAmount(BigDecimal a) { this.creditAmount = a; }
+    public BigDecimal getExchangeRate() { return exchangeRate; }
+    public void setExchangeRate(BigDecimal r) { this.exchangeRate = r; }
+    public boolean isCrossCurrency() { return creditCurrency != null && !creditCurrency.equals(currency); }
     public void setReversalRef(String reversalRef) { this.reversalRef = reversalRef; }
 }

@@ -89,7 +89,9 @@
         <label id="lCredit">Credit account<input name="creditAccount"></label>
         <div class="row"><label>Amount<input name="amount" type="number" step="0.01" min="0.01" required></label>
           <label>Charge<input name="charge" type="number" step="0.01" min="0"></label></div>
-        <label>Narrative<input name="narrative"></label>
+        <div class="row"><label>Narrative<input name="narrative"></label>
+          <label>Value date <span class="muted">(optional)</span><input name="valueDate" type="date"></label></div>
+        <p class="muted">A transfer between accounts in different currencies converts at the customer rate. A later value date books at close of business on that date.</p>
         <button class="b">Input transaction</button>
       </form></div>
     <div class="card"><h2>Transactions</h2><div class="scroll" id="txnList"></div></div>
@@ -131,7 +133,8 @@
     <div class="card"><h2>New arrangement</h2>
       <form id="arrForm" onsubmit="return submitArr(event)">
         <label>Product<select name="productId" id="arrProduct" onchange="arrProductChanged()"></select></label>
-        <label>Customer id<input name="customerId" required></label>
+        <div class="row"><label>Customer id<input name="customerId" required></label>
+          <label>Currency<select name="currency" id="arrCcy"></select></label></div>
         <label id="lSettle">Settlement account<input name="settlementAccount"></label>
         <div class="row" id="rowAmt"><label>Amount<input name="amount" type="number" step="0.01"></label>
           <label>Term (months)<input name="termMonths" type="number" min="1"></label></div>
@@ -145,10 +148,24 @@
 </section>
 
 <section id="accounting">
+  <p><label class="muted">Report currency <select id="rptCcy" onchange="loadAccounting()"></select></label>
+    <span class="muted">ALL consolidates every currency into the local currency at today's mid rates.</span></p>
   <div class="grid" style="grid-template-columns:1fr 1fr">
     <div class="card"><h2>Balance sheet</h2><div id="bs"></div></div>
     <div class="card"><h2>Profit and loss</h2><div id="pnl"></div></div>
   </div>
+  <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:20px">
+    <div class="card"><h2>Exchange rates</h2><div class="scroll" id="fxRates"></div>
+      <form onsubmit="return submitForm(event,'/api/accounting/fx-rates',loadAccounting)">
+        <div class="row"><label>Currency<input name="currency" maxlength="3" required placeholder="EUR"></label>
+          <label>Mid rate<input name="midRate" type="number" step="0.00000001" min="0" required></label>
+          <label>Spread %<input name="spreadPercent" type="number" step="0.01" min="0" max="10"></label></div>
+        <button class="b">Set rate from today</button></form></div>
+    <div class="card"><h2>Currency positions</h2><div id="fxPos"></div>
+      <button class="s" onclick="act('/api/accounting/fx-revaluation',loadAccounting)">Revalue now</button>
+      <p class="muted">Close of business also revalues every day.</p></div>
+  </div>
+  <div class="card" style="margin-top:20px"><h2>Forward-valued events</h2><p class="muted">Booked at close of business on their value date.</p><div class="scroll" id="pendingEv"></div></div>
   <div class="card" style="margin-top:20px"><h2>Trial balance</h2><div class="scroll" id="tb"></div></div>
   <div class="card" style="margin-top:20px"><h2>Journal</h2><label class="muted">Booking date <input type="date" id="jDate" onchange="loadAccounting()"></label><div class="scroll" id="journal"></div></div>
   <div class="card" style="margin-top:20px"><h2 id="evTitle">Accounting event</h2><div id="evDetail"><p class="muted">Click an event reference in the journal.</p></div></div>
@@ -198,7 +215,8 @@ async function stmt(acc){ const d=await api('GET',`/api/accounts/${acc}/statemen
 
 function txnType(t){ document.getElementById('lDebit').style.display = t==='CASH_DEPOSIT'?'none':''; document.getElementById('lCredit').style.display = t==='CASH_WITHDRAWAL'?'none':''; }
 async function loadTxns(){ const d=await api('GET','/api/transactions'); document.getElementById('txnList').innerHTML = table([
-  ['Ref',r=>esc(r.reference)],['Type',r=>esc(r.type)],['Debit',r=>esc(r.debitAccount)],['Credit',r=>esc(r.creditAccount)],['Amount',r=>money(r.amount),'n'],['Status',r=>pill(r.recordStatus)],
+  ['Ref',r=>esc(r.reference)],['Type',r=>esc(r.type)],['Debit',r=>esc(r.debitAccount)],['Credit',r=>esc(r.creditAccount)],['Amount',r=>esc(r.currency)+' '+money(r.amount),'n'],
+  ['Credited',r=>r.creditCurrency?esc(r.creditCurrency)+' '+money(r.creditAmount)+' @ '+esc(r.exchangeRate):'','n'],['Value date',r=>esc(r.valueDate)],['Status',r=>pill(r.recordStatus)],
   ['',r=>actions('/api/transactions',r.reference,r.recordStatus, r.recordStatus==='LIVE'?`<button class="s" onclick="act('/api/transactions/${r.reference}/reverse',loadTxns)">Reverse</button>`:'')]], d); }
 
 
@@ -253,6 +271,7 @@ async function arrProductChanged(){
   const id = document.getElementById('arrProduct').value; if(!id) return;
   const prod = catalogCache.products.find(p=>p.id===id);
   arrVersion = await api('GET',`/api/catalog/products/${id}/effective`);
+  document.getElementById('arrCcy').innerHTML = (prod.currencies||[]).map(c=>`<option>${esc(c)}</option>`).join('');
   const accountsLine = prod.line==='ACCOUNTS';
   document.getElementById('rowAmt').style.display = accountsLine?'none':'';
   document.getElementById('btnPreview').style.display = prod.line==='LENDING'?'':'none';
@@ -298,26 +317,36 @@ async function inputActivity(id){
   try{ const r=await api('POST',`/api/arrangements/${id}/activities`,body); toast(`${r.reference} input. A second user must authorise it.`,true); loadArrangements(); showArr(id);} catch(err){ toast(err.message);} }
 
 async function loadAccounting(){
-  const [bs, pnl, tb, journal, rules] = await Promise.all([api('GET','/api/accounting/balance-sheet'),api('GET','/api/accounting/profit-and-loss'),
-    api('GET','/api/accounting/trial-balance'),api('GET','/api/accounting/journal'+(document.getElementById('jDate').value?'?date='+document.getElementById('jDate').value:'')),api('GET','/api/accounting/rules')]);
+  const sel = document.getElementById('rptCcy');
+  if(!sel.options.length){ const c = await api('GET','/api/accounting/currencies');
+    sel.innerHTML = [c.localCurrency, ...c.currencies.filter(x=>x!==c.localCurrency), 'ALL'].map(x=>`<option>${esc(x)}</option>`).join(''); }
+  const ccy = encodeURIComponent(sel.value);
+  const [bs, pnl, tb, journal, rules, rates, pos, pend] = await Promise.all([api('GET','/api/accounting/balance-sheet?currency='+ccy),api('GET','/api/accounting/profit-and-loss?currency='+ccy),
+    api('GET','/api/accounting/trial-balance'),api('GET','/api/accounting/journal'+(document.getElementById('jDate').value?'?date='+document.getElementById('jDate').value:'')),api('GET','/api/accounting/rules'),
+    api('GET','/api/accounting/fx-rates'),api('GET','/api/accounting/fx-positions'),api('GET','/api/accounting/events/pending')]);
+  document.getElementById('fxRates').innerHTML = table([['Currency',r=>esc(r.currency)],['Mid',r=>esc(r.midRate),'n'],['Spread %',r=>esc(r.spreadPercent),'n'],['From',r=>esc(r.effectiveDate)],['By',r=>esc(r.inputter)]], rates);
+  document.getElementById('fxPos').innerHTML = table([['Currency',([c])=>esc(c)],['Position',([,p])=>money(p.balance),'n'],['Mid',([,p])=>esc(p.midRate),'n'],['Local equivalent',([,p])=>money(p.balanceLcy),'n']], Object.entries(pos.positions))
+    + `<p>Not yet revalued: <b>${money(pos.unrealisedLcy)}</b></p>`;
+  document.getElementById('pendingEv').innerHTML = pend.length ? table([['Event',r=>`<a href="#" onclick="return showEvent('${esc(r.reference)}')">${esc(r.reference)}</a>`],['Type',r=>esc(r.eventType)],['Source',r=>esc(r.sourceRef)],
+    ['Value date',r=>esc(r.valueDate)],['Amounts',r=>Object.entries(r.amounts).map(([k,v])=>esc(k)+' '+esc(v)).join(', ')],['Waiting because',r=>esc(r.lastError||'')]], pend) : '<p class="muted">None.</p>';
   const glt = rows => table([['GL line',r=>esc(r.glLine)],['Description',r=>esc(r.description)],['Amount',r=>money(r.amount),'n']], rows);
   const ok = b => b ? '<span class="pill LIVE">Balanced</span>' : '<span class="pill REVERSED">Out of balance</span>';
-  document.getElementById('bs').innerHTML = `<p class="muted">${esc(bs.currency)}</p><b>Assets</b>${glt(bs.assets)}<p class="n"><b>Total assets ${money(bs.totalAssets)}</b></p>`
+  document.getElementById('bs').innerHTML = `<p class="muted">${esc(bs.currency)}${bs.reportingCurrency?' in '+esc(bs.reportingCurrency):''}</p><b>Assets</b>${glt(bs.assets)}<p class="n"><b>Total assets ${money(bs.totalAssets)}</b></p>`
     + `<b>Liabilities</b>${glt(bs.liabilities)}<p><b>Total liabilities ${money(bs.totalLiabilities)}</b></p>`
     + `<b>Equity</b>${glt(bs.equity)}<p>Current period profit ${money(bs.currentPeriodProfit)} · <b>Total equity ${money(bs.totalEquity)}</b></p>`
     + (bs.unmapped.length?`<p class="muted">Not mapped to a GL line:</p>${glt(bs.unmapped)}`:'') + ok(bs.balanced);
   document.getElementById('pnl').innerHTML = `<b>Income</b>${glt(pnl.income)}<b>Expense</b>${glt(pnl.expense)}`
     + `<p><b>Net profit ${money(pnl.netProfit)}</b></p><b>By P&L category</b>` + table([['Category',r=>esc(r.plCategory)],['Description',r=>esc(r.description)],['Amount',r=>money(r.amount),'n']], pnl.byCategory);
-  document.getElementById('tb').innerHTML = table([['Kind',r=>esc(r.kind)],['Account / category',r=>esc(r.key)],['Title',r=>esc(r.title)],['GL line',r=>esc(r.glLine)],['Ccy',r=>esc(r.currency)],['Balance',r=>money(r.balance),'n']], tb.lines)
+  document.getElementById('tb').innerHTML = table([['Kind',r=>esc(r.kind)],['Account / category',r=>esc(r.key)],['Title',r=>esc(r.title)],['GL line',r=>esc(r.glLine)],['Ccy',r=>esc(r.currency)],['Balance',r=>money(r.balance),'n'],['Local equivalent',r=>r.balanceLcy==null?'':money(r.balanceLcy),'n']], tb.lines)
     + `<p>Totals: ${Object.entries(tb.totalsByCurrency).map(([c,v])=>esc(c)+' '+money(v)).join(', ')} ${ok(tb.balanced)}</p>`;
   document.getElementById('journal').innerHTML = journal.length ? table([['Event',r=>`<a href="#" onclick="return showEvent('${esc(r.eventRef)}')">${esc(r.eventRef)}</a>`],['Code',r=>esc(r.transactionCode)],
-    ['Account / P&L',r=>esc(r.accountNumber||('PL '+r.plCategory))],['Narrative',r=>esc(r.narrative)],['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n']], journal)
+    ['Account / P&L',r=>esc(r.accountNumber||('PL '+r.plCategory))],['Narrative',r=>esc(r.narrative)],['Value date',r=>r.valueDate!==r.bookingDate?esc(r.valueDate):''],['Ccy',r=>esc(r.currency)],['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n'],['Local',r=>money(r.amountLcy),'n']], journal)
     : '<p class="muted">No entries on this date.</p>';
   document.getElementById('rules').innerHTML = table([['Event type',r=>esc(r.eventType)],['Leg',r=>r.legNo],['Side',r=>esc(r.side)],['Target',r=>esc(r.target)],['Amount',r=>esc(r.amountType)],['Code',r=>esc(r.transactionCode)],['Funds check',r=>r.checkFunds?'Yes':'']], rules);
 }
 async function showEvent(ref){ const d = await api('GET',`/api/accounting/events/${ref}`); const e=d.event;
   document.getElementById('evTitle').textContent = `${ref} · ${e.eventType} · ${e.status}`;
-  document.getElementById('evDetail').innerHTML = `<p class="muted">Source ${esc(e.sourceRef)} · ${esc(e.narrative)}${e.reversalOf?' · reverses '+esc(e.reversalOf):''}${e.reversedBy?' · reversed by '+esc(e.reversedBy):''}</p>`
+  document.getElementById('evDetail').innerHTML = `<p class="muted">Value date ${esc(e.valueDate)} · source ${esc(e.sourceRef)} · ${esc(e.narrative)}${e.reversalOf?' · reverses '+esc(e.reversalOf):''}${e.reversedBy?' · reversed by '+esc(e.reversedBy):''}</p>`
     + table([['Code',r=>esc(r.transactionCode)],['Account / P&L',r=>esc(r.accountNumber||('PL '+r.plCategory))],['Debit',r=>r.side==='DEBIT'?money(r.amount):'','n'],['Credit',r=>r.side==='CREDIT'?money(r.amount):'','n']], d.entries);
   return false; }
 
