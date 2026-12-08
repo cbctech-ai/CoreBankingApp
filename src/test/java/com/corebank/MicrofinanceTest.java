@@ -218,6 +218,7 @@ class MicrofinanceTest {
         assertEquals(DayOfWeek.TUESDAY, firstDue.getDayOfWeek());
         assertTrue(c.isMeetingDate(firstDue));
         List<String> loanIds = new ArrayList<>();
+        int n = 0;
         for (GroupLoanShare s : done.getShares()) {
             Arrangement a = arrangements.get(s.getArrangementId());
             loanIds.add(a.getArrangementId());
@@ -231,7 +232,8 @@ class MicrofinanceTest {
             assertEquals(firstDue, sched.get(0).getDueDate());
             assertEquals(firstDue.plusWeeks(51), a.getMaturityDate());
             assertEquals("WEEKLY", arrangements.currentConditions(a.getArrangementId()).get("SCHEDULE").get("frequency"));
-            // Members take the loan in cash
+            // Members take the loan in cash, except the fourth, who leaves it in savings
+            if (n++ == 3) continue;
             txns.authorise(txns.input(new TransactionRequest(TransactionType.CASH_WITHDRAWAL, s.getSettlementAccount(), null,
                     new BigDecimal("19800"), null, null), "ALICE").getReference(), "BOB");
         }
@@ -269,7 +271,7 @@ class MicrofinanceTest {
         BigDecimal collected = inst.multiply(BigDecimal.valueOf(3)).add(new BigDecimal("300"));
         assertEquals(0, collected.compareTo(posted.getTotalCollected()));
         // Internal account balances are credit-positive: paying out cash raises it, collecting cash lowers it
-        assertEquals(0, cashBefore.add(new BigDecimal("99000")).subtract(collected)
+        assertEquals(0, cashBefore.add(new BigDecimal("79200")).subtract(collected)
                 .compareTo(bal(InternalAccounts.number(InternalAccounts.CASH, "USD"))), "cash in from the meeting");
         assertEquals(Installment.Status.PAID, arrangements.schedule(loanIds.get(0)).get(0).getStatus());
         assertEquals(Installment.Status.DUE, arrangements.schedule(loanIds.get(2)).get(0).getStatus());
@@ -278,9 +280,11 @@ class MicrofinanceTest {
         assertTrue(arrangements.activities(loanIds.get(0)).stream()
                 .anyMatch(act -> act.getActivityType() == ActivityType.REPAY && "MANAGER".equals(act.getAuthoriser())));
 
-        // Overnight the unpaid instalments become overdue: PAR and collection efficiency
+        // Overnight the unpaid instalments become overdue: PAR and collection efficiency.
+        // Group loans are repaid at meetings only, so the absent member's savings are not touched.
         cob.run();
         assertEquals(ArrangementState.OVERDUE, arrangements.get(loanIds.get(3)).getState());
+        assertEquals(0, new BigDecimal("19800").compareTo(bal(done.getShares().get(3).getSettlementAccount())));
         assertEquals(ArrangementState.ACTIVE, arrangements.get(loanIds.get(0)).getState());
         CollectionService.Portfolio p = collections.portfolio("GR");
         assertEquals(5, p.runningLoans());

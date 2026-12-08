@@ -23,7 +23,8 @@ public enum PropertyClass {
 
     PAYMENT_SCHEDULE("Payment schedule", EnumSet.of(ProductLine.LENDING), attrs(
             "repaymentType", AttrType.CHOICE, "frequencyMonths", AttrType.INTEGER,
-            "frequency", AttrType.CHOICE, "instalments", AttrType.INTEGER, "firstDueDate", AttrType.DATE)),
+            "frequency", AttrType.CHOICE, "instalments", AttrType.INTEGER, "firstDueDate", AttrType.DATE,
+            "autoCollect", AttrType.BOOLEAN)),
 
     CHARGE("Charge", EnumSet.allOf(ProductLine.class), attrs(
             "event", AttrType.CHOICE, "amount", AttrType.DECIMAL, "percentage", AttrType.DECIMAL,

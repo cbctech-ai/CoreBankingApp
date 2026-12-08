@@ -33,9 +33,11 @@ public class LendingEngine {
     private final ChargeService charges;
     private final IdGenerator ids;
     private final BankDateService dates;
+    private final ConditionService conditions;
 
     public LendingEngine(InstallmentRepository installments, AccountService accounts, AccountingService accounting,
-                         ChargeService charges, IdGenerator ids, BankDateService dates) {
+                         ChargeService charges, IdGenerator ids, BankDateService dates, ConditionService conditions) {
+        this.conditions = conditions;
         this.installments = installments;
         this.accounts = accounts;
         this.accounting = accounting;
@@ -191,7 +193,11 @@ public class LendingEngine {
         return new RepaymentResult(r.reference(), r.principalPaid(), r.interestPaid(), fees, r.outstandingPrincipal(), r.state());
     }
 
-    /** Close of business: collect what is due as far as funds allow, then flag anything unpaid as overdue. */
+    /**
+     * Close of business: collect what is due from the settlement account as far as funds allow (unless the payment
+     * schedule says autoCollect false, as microfinance loans repaid at centre meetings do), then flag anything
+     * unpaid as overdue.
+     */
     public List<String> processDue(LocalDate date, java.util.function.Function<String, Arrangement> loader) {
         List<String> touched = new ArrayList<>();
         List<Installment> due = installments.findByStatusInAndDueDateLessThanEqualOrderByArrangementIdAscNumberAsc(UNPAID, date);
@@ -200,14 +206,16 @@ public class LendingEngine {
             if (arr.getRecordStatus() != RecordStatus.LIVE || !arr.isRunning()) continue;
             List<Installment> mine = due.stream().filter(i -> i.getArrangementId().equals(id)).toList();
             BigDecimal owed = sum(mine);
-            BigDecimal available = accounts.get(arr.getSettlementAccount()).available().max(BigDecimal.ZERO);
+            Conditions sc = conditions.onDate(id, date).first(PropertyClass.PAYMENT_SCHEDULE);
+            boolean auto = sc == null || !"false".equals(sc.text("autoCollect"));
+            BigDecimal available = auto ? accounts.get(arr.getSettlementAccount()).available().max(BigDecimal.ZERO) : BigDecimal.ZERO;
             BigDecimal pay = owed.min(available);
             if (pay.signum() > 0) apply(arr, mine, pay, "AUTO");
             for (Installment i : mine) {
                 if (i.getStatus() != Installment.Status.PAID) i.setStatus(Installment.Status.OVERDUE);
             }
             if (mine.stream().anyMatch(i -> i.getStatus() == Installment.Status.OVERDUE)) arr.setState(ArrangementState.OVERDUE);
-            touched.add(id + (pay.signum() > 0 ? " collected " + pay : " nothing collected"));
+            touched.add(id + (pay.signum() > 0 ? " collected " + pay : auto ? " nothing collected" : " overdue, collected at meetings only"));
         }
         return touched;
     }

@@ -192,8 +192,9 @@ PAYMENT_SCHEDULE property. Interest per period is the annual rate divided by 52,
 reducing balance, weekly, 1% processing fee, no prepayment penalty) is added on start-up if missing; for an Indian
 deployment set `bank.local-currency=INR` before the first start.
 
-Close of business still collects any instalment left unpaid on its due date from the member's savings account if there
-are funds, as it does for every loan.
+JLG.LOAN is repaid at centre meetings only: its schedule has `autoCollect` false, so close of business marks an
+unpaid instalment overdue without taking it from the member's savings. Other loans keep collecting from their
+settlement account; any lending product can switch this off with `autoCollect` on its PAYMENT_SCHEDULE property.
 
 | Method | Path | Purpose |
 |---|---|---|
