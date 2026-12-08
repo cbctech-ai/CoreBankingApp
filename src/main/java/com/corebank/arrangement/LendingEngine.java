@@ -33,9 +33,11 @@ public class LendingEngine {
     private final ChargeService charges;
     private final IdGenerator ids;
     private final BankDateService dates;
+    private final ConditionService conditions;
 
     public LendingEngine(InstallmentRepository installments, AccountService accounts, AccountingService accounting,
-                         ChargeService charges, IdGenerator ids, BankDateService dates) {
+                         ChargeService charges, IdGenerator ids, BankDateService dates, ConditionService conditions) {
+        this.conditions = conditions;
         this.installments = installments;
         this.accounts = accounts;
         this.accounting = accounting;
@@ -85,12 +87,18 @@ public class LendingEngine {
                 arr.getProductId() + " " + arr.getArrangementId(), arr.getGroupId(), authoriser);
         arr.setAccountNumber(loanAcc.getAccountNumber());
         arr.setStartDate(today);
-        arr.setMaturityDate(today.plusMonths(arr.getTermMonths()));
         arr.setOutstandingPrincipal(principal);
         arr.setState(ArrangementState.ACTIVE);
 
-        installments.saveAll(ScheduleCalculator.build(arr.getArrangementId(), principal, rate(conds),
-                arr.getTermMonths(), today, scheduleType(conds), 1));
+        Conditions sc = conds.first(PropertyClass.PAYMENT_SCHEDULE);
+        boolean plainMonthly = frequency(conds) == ScheduleCalculator.Frequency.MONTHLY && (sc == null || sc.date("firstDueDate") == null);
+        List<Installment> schedule = plainMonthly
+                ? ScheduleCalculator.build(arr.getArrangementId(), principal, rate(conds), instalments(conds, arr.getTermMonths()),
+                        today, scheduleType(conds), 1)
+                : ScheduleCalculator.build(arr.getArrangementId(), principal, rate(conds), instalments(conds, arr.getTermMonths()),
+                        firstDue(conds, today), frequency(conds), scheduleType(conds), 1);
+        arr.setMaturityDate(schedule.get(schedule.size() - 1).getDueDate());
+        installments.saveAll(schedule);
 
         String ref = arr.getArrangementId();
         accounting.raise(EventRequest.of(Events.LOAN_DISBURSE, arr.getCurrency()).source(ref).narrative("Loan disbursement " + ref)
@@ -114,15 +122,37 @@ public class LendingEngine {
                 + ", charges " + fees + ", insurance premium " + premium;
     }
 
-    static BigDecimal rate(ConditionSet conds) {
+    public static BigDecimal rate(ConditionSet conds) {
         Conditions c = conds.first(PropertyClass.INTEREST);
         return c == null ? BigDecimal.ZERO : c.decimalOrZero("rate");
     }
 
-    static ScheduleCalculator.Type scheduleType(ConditionSet conds) {
+    public static ScheduleCalculator.Type scheduleType(ConditionSet conds) {
         Conditions c = conds.first(PropertyClass.PAYMENT_SCHEDULE);
         return c == null || c.text("repaymentType") == null ? ScheduleCalculator.Type.ANNUITY
                 : ScheduleCalculator.Type.valueOf(c.text("repaymentType"));
+    }
+
+    public static ScheduleCalculator.Frequency frequency(ConditionSet conds) {
+        Conditions c = conds.first(PropertyClass.PAYMENT_SCHEDULE);
+        return c == null || c.text("frequency") == null ? ScheduleCalculator.Frequency.MONTHLY
+                : ScheduleCalculator.Frequency.valueOf(c.text("frequency"));
+    }
+
+    /** Number of instalments: the schedule's "instalments" if set, otherwise as many periods as fit in the term. */
+    static int instalments(ConditionSet conds, int termMonths) {
+        Conditions c = conds.first(PropertyClass.PAYMENT_SCHEDULE);
+        Integer n = c == null ? null : c.integer("instalments");
+        return n != null ? n : frequency(conds).instalmentsIn(termMonths);
+    }
+
+    /** First due date: the schedule's "firstDueDate" if set (it must be after today), otherwise one period from today. */
+    static LocalDate firstDue(ConditionSet conds, LocalDate today) {
+        Conditions c = conds.first(PropertyClass.PAYMENT_SCHEDULE);
+        LocalDate d = c == null ? null : c.date("firstDueDate");
+        if (d == null) return frequency(conds).next(today);
+        if (!d.isAfter(today)) throw BusinessException.badRequest("First due date " + d + " must be after today " + today);
+        return d;
     }
 
     /** Pays instalments already due, oldest first, interest before principal. No amount = everything due. */
@@ -163,7 +193,11 @@ public class LendingEngine {
         return new RepaymentResult(r.reference(), r.principalPaid(), r.interestPaid(), fees, r.outstandingPrincipal(), r.state());
     }
 
-    /** Close of business: collect what is due as far as funds allow, then flag anything unpaid as overdue. */
+    /**
+     * Close of business: collect what is due from the settlement account as far as funds allow (unless the payment
+     * schedule says autoCollect false, as microfinance loans repaid at centre meetings do), then flag anything
+     * unpaid as overdue.
+     */
     public List<String> processDue(LocalDate date, java.util.function.Function<String, Arrangement> loader) {
         List<String> touched = new ArrayList<>();
         List<Installment> due = installments.findByStatusInAndDueDateLessThanEqualOrderByArrangementIdAscNumberAsc(UNPAID, date);
@@ -172,14 +206,16 @@ public class LendingEngine {
             if (arr.getRecordStatus() != RecordStatus.LIVE || !arr.isRunning()) continue;
             List<Installment> mine = due.stream().filter(i -> i.getArrangementId().equals(id)).toList();
             BigDecimal owed = sum(mine);
-            BigDecimal available = accounts.get(arr.getSettlementAccount()).available().max(BigDecimal.ZERO);
+            Conditions sc = conditions.onDate(id, date).first(PropertyClass.PAYMENT_SCHEDULE);
+            boolean auto = sc == null || !"false".equals(sc.text("autoCollect"));
+            BigDecimal available = auto ? accounts.get(arr.getSettlementAccount()).available().max(BigDecimal.ZERO) : BigDecimal.ZERO;
             BigDecimal pay = owed.min(available);
             if (pay.signum() > 0) apply(arr, mine, pay, "AUTO");
             for (Installment i : mine) {
                 if (i.getStatus() != Installment.Status.PAID) i.setStatus(Installment.Status.OVERDUE);
             }
             if (mine.stream().anyMatch(i -> i.getStatus() == Installment.Status.OVERDUE)) arr.setState(ArrangementState.OVERDUE);
-            touched.add(id + (pay.signum() > 0 ? " collected " + pay : " nothing collected"));
+            touched.add(id + (pay.signum() > 0 ? " collected " + pay : auto ? " nothing collected" : " overdue, collected at meetings only"));
         }
         return touched;
     }
@@ -197,12 +233,12 @@ public class LendingEngine {
                 .map(Installment::principalOutstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal remaining = arr.getOutstandingPrincipal().subtract(pastDuePrincipal);
         int first = future.get(0).getNumber();
-        LocalDate from = future.get(0).getDueDate().minusMonths(1);
+        LocalDate firstDue = future.get(0).getDueDate();
         BigDecimal carried = future.stream().map(Installment::getInterestAccrued).reduce(BigDecimal.ZERO, BigDecimal::add);
         installments.deleteAll(future);
         installments.flush();
-        List<Installment> rebuilt = ScheduleCalculator.build(arr.getArrangementId(), remaining, rate(conds), future.size(), from,
-                scheduleType(conds), first);
+        List<Installment> rebuilt = ScheduleCalculator.build(arr.getArrangementId(), remaining, rate(conds), future.size(), firstDue,
+                frequency(conds), scheduleType(conds), first);
         // Interest accrued on the current period so far stays booked; the next accrual adjusts it to the new rate
         if (!rebuilt.isEmpty()) rebuilt.get(0).setInterestAccrued(carried);
         installments.saveAll(rebuilt);

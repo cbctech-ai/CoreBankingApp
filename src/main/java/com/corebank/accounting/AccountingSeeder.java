@@ -64,6 +64,7 @@ public class AccountingSeeder {
         code("303", "Deposit interest accrual", "Interest expense accrued", "Interest payable");
         code("401", "Credit interest accrual", "Interest expense accrued", "Interest payable");
         code("500", "Currency revaluation", "Revaluation", "Revaluation");
+        code("105", "Centre meeting collection", "Collection cash", "Collected at centre meeting");
 
         plCat(PL_LOAN_INTEREST, "Interest income on loans", PlCategory.Type.INCOME);
         plCat(PL_FEES, "Fees and charges", PlCategory.Type.INCOME);
@@ -146,6 +147,8 @@ public class AccountingSeeder {
                 leg(DEBIT, "ROLE:DEBIT", "PRINCIPAL", "120", true), leg(CREDIT, "INTERNAL:POSITION", "PRINCIPAL", "120", false),
                 leg(DEBIT, "INTERNAL:POSITION", "CONVERTED", "120", false), leg(CREDIT, "ROLE:CREDIT", "CONVERTED", "120", false),
                 leg(DEBIT, "ROLE:DEBIT", "CHARGE", "150", true), leg(CREDIT, "PL:" + PL_FEES, "CHARGE", "150", false));
+        rule(Events.MFI_COLLECTION,
+                leg(DEBIT, "INTERNAL:CASH", "PRINCIPAL", "105", false), leg(CREDIT, "ROLE:CUSTOMER", "PRINCIPAL", "105", false));
         rule(Events.FX_REVALUATION,
                 leg(DEBIT, "INTERNAL:POSITION", "GAIN", "500", false), leg(CREDIT, "PL:" + PL_FX, "GAIN", "500", false),
                 leg(DEBIT, "PL:" + PL_FX, "LOSS", "500", false), leg(CREDIT, "INTERNAL:POSITION", "LOSS", "500", false));

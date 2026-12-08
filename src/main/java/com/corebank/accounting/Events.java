@@ -22,5 +22,8 @@ public final class Events {
     /** Close-of-business revaluation of currency positions: GAIN or LOSS in local currency. */
     public static final String FX_REVALUATION = "FX.REVALUATION";
 
+    /** Cash collected from a borrower at a centre meeting, credited to the borrower's savings account. */
+    public static final String MFI_COLLECTION = "MFI.CENTRE.COLLECTION";
+
     private Events() {}
 }

@@ -182,7 +182,9 @@ public class ProductCatalogService {
             case PAYMENT_SCHEDULE -> {
                 if (c.text("repaymentType") == null) throw BusinessException.badRequest(propId + ": repaymentType is required");
                 Integer f = c.integer("frequencyMonths");
-                if (f != null && f != 1) throw BusinessException.badRequest(propId + ": only monthly schedules (frequencyMonths 1) are supported");
+                if (f != null && f != 1) throw BusinessException.badRequest(propId + ": frequencyMonths must be 1; use frequency WEEKLY or FORTNIGHTLY for shorter periods");
+                Integer n = c.integer("instalments");
+                if (n != null && n < 1) throw BusinessException.badRequest(propId + ": instalments must be at least 1");
             }
             case CHARGE -> {
                 if (c.text("event") == null) throw BusinessException.badRequest(propId + ": event is required");
